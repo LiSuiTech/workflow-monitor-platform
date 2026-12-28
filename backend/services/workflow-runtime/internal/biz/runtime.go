@@ -59,77 +59,7 @@ func (uc *RuntimeUsecase) resolvePublished(ctx context.Context, workflowID strin
 
 // StartInstance 从已发布 workflow 版本快照创建并启动实例。
 func (uc *RuntimeUsecase) StartInstance(ctx context.Context, workflowID string, deviceIDs []string, name string) (*domain.WorkflowInstance, error) {
-	wfID, wfVer, graph, err := uc.resolvePublished(ctx, workflowID)
-	if err != nil {
-		return nil, err
-	}
-	resolvedDevices := append([]string(nil), deviceIDs...)
-	if len(resolvedDevices) == 0 {
-		bindings, berr := uc.store.ListWorkflowBindings(ctx, wfID)
-		if berr != nil {
-			return nil, berr
-		}
-		for _, b := range bindings {
-			if b.Enabled && b.DeviceID != "" {
-				resolvedDevices = append(resolvedDevices, b.DeviceID)
-			}
-		}
-	}
-	now := time.Now().UTC()
-	inst := &domain.WorkflowInstance{
-		ID:            uuid.NewString(),
-		WorkflowID:    wfID,
-		WorkflowVer:   wfVer,
-		Name:          name,
-		Status:        domain.InstanceRunning,
-		DeviceIDs:     resolvedDevices,
-		ActiveLabels:  nil,
-		GraphSnapshot: cloneGraph(graph),
-		CreatedAt:     now,
-		UpdatedAt:     now,
-		StartedAt:     &now,
-		ScopeOpen:     false,
-	}
-	for _, n := range graph.Nodes {
-		if n.Type != domain.NodeROI {
-			continue
-		}
-		p, err := engine.NodeParamsOf[domain.ROIParams](n)
-		if err != nil {
-			continue
-		}
-		if p.Source == "camera_fixed" && p.DefaultOpen {
-			inst.ROIState = &domain.ROIRuntimeState{
-				Open: true, Source: "camera_fixed", Polygon: p.Polygon, Box: p.Box,
-				AspectRatio: p.AspectRatio, DisplayMode: p.DisplayMode, UpdatedAt: now,
-			}
-		}
-		if p.Source == "" && p.DefaultOpen {
-			inst.ROIState = &domain.ROIRuntimeState{
-				Open: true, Source: "camera_fixed", Polygon: p.Polygon, Box: p.Box, UpdatedAt: now,
-			}
-		}
-	}
-	for _, n2 := range graph.Nodes {
-		if n2.Type == domain.NodeMonitorScope {
-			mp, _ := engine.NodeParamsOf[domain.MonitorScopeParams](n2)
-			inst.ScopeOpen = mp.DefaultOpen
-		}
-	}
-	if err := uc.store.SaveInstance(ctx, inst); err != nil {
-		return nil, err
-	}
-	_ = uc.state.PutInstanceState(ctx, inst)
-	uc.scheduler.Register(inst)
-	if err := uc.startWorkers(inst); err != nil {
-		uc.stopWorkers(inst.ID)
-		inst.Status = domain.InstanceFailed
-		inst.UpdatedAt = time.Now().UTC()
-		_ = uc.store.SaveInstance(ctx, inst)
-		uc.scheduler.Unregister(inst.ID)
-		return nil, err
-	}
-	return inst, nil
+	return uc.CreateInstance(ctx, workflowID, deviceIDs, name, true)
 }
 
 func (uc *RuntimeUsecase) StopInstance(ctx context.Context, id string) (*domain.WorkflowInstance, error) {

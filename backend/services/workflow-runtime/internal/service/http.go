@@ -28,6 +28,9 @@ func (h *RuntimeHTTP) Register(srv *khttp.Server) {
 	r.GET("/api/v1/instances", h.listInstances)
 	r.POST("/api/v1/instances", h.startInstance)
 	r.GET("/api/v1/instances/{id}", h.getInstance)
+	r.PUT("/api/v1/instances/{id}", h.updateInstance)
+	r.DELETE("/api/v1/instances/{id}", h.deleteInstance)
+	r.POST("/api/v1/instances/{id}/start", h.restartInstance)
 	r.POST("/api/v1/instances/{id}/stop", h.stopInstance)
 
 	r.POST("/api/v1/instances/{id}/labels", h.setLabels)
@@ -70,11 +73,14 @@ func (h *RuntimeHTTP) startInstance(ctx khttp.Context) error {
 		WorkflowID string   `json:"workflow_id"`
 		DeviceIDs  []string `json:"device_ids"`
 		Name       string   `json:"name"`
+		// AutoStart 缺省或 true 时创建后立即启动；false 时仅保存为 stopped。
+		AutoStart *bool `json:"auto_start"`
 	}
 	if err := bindJSON(ctx, &body); err != nil {
 		return writeErr(ctx, 400, err)
 	}
-	out, err := h.uc.StartInstance(ctx, body.WorkflowID, body.DeviceIDs, body.Name)
+	autoStart := body.AutoStart == nil || *body.AutoStart
+	out, err := h.uc.CreateInstance(ctx, body.WorkflowID, body.DeviceIDs, body.Name, autoStart)
 	if err != nil {
 		return writeErr(ctx, 400, err)
 	}
@@ -87,6 +93,37 @@ func (h *RuntimeHTTP) getInstance(ctx khttp.Context) error {
 		return writeErr(ctx, 404, err)
 	}
 	return ctx.JSON(200, out)
+}
+
+func (h *RuntimeHTTP) updateInstance(ctx khttp.Context) error {
+	var body struct {
+		Name       *string   `json:"name"`
+		WorkflowID *string   `json:"workflow_id"`
+		DeviceIDs  *[]string `json:"device_ids"`
+	}
+	if err := bindJSON(ctx, &body); err != nil {
+		return writeErr(ctx, 400, err)
+	}
+	out, err := h.uc.UpdateInstance(ctx, pathID(ctx), biz.InstanceUpdate{Name: body.Name, WorkflowID: body.WorkflowID, DeviceIDs: body.DeviceIDs})
+	if err != nil {
+		return writeErr(ctx, 400, err)
+	}
+	return ctx.JSON(200, out)
+}
+
+func (h *RuntimeHTTP) restartInstance(ctx khttp.Context) error {
+	out, err := h.uc.RestartInstance(ctx, pathID(ctx))
+	if err != nil {
+		return writeErr(ctx, 400, err)
+	}
+	return ctx.JSON(200, out)
+}
+
+func (h *RuntimeHTTP) deleteInstance(ctx khttp.Context) error {
+	if err := h.uc.DeleteInstance(ctx, pathID(ctx)); err != nil {
+		return writeErr(ctx, 400, err)
+	}
+	return ctx.JSON(200, map[string]string{"status": "deleted"})
 }
 
 func (h *RuntimeHTTP) stopInstance(ctx khttp.Context) error {

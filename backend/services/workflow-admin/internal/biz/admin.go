@@ -1,12 +1,12 @@
 package biz
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"context"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -284,9 +284,14 @@ func (uc *AdminUsecase) SaveWorkflow(ctx context.Context, wf *domain.Workflow) (
 		wf.Version = existing.Version
 		wf.CreatedAt = existing.CreatedAt
 		wf.PublishedAt = existing.PublishedAt
-		// 编辑已发布流程：工作副本变 draft，已发布版本快照保留在 workflow_versions
+		// 编辑已发布流程：仅当流程内容（graph）发生变化时工作副本才回到 draft，
+		// 只改名称/说明/设备类型等信息不影响已发布状态；已发布版本快照保留在 workflow_versions。
 		if existing.Status == domain.WorkflowPublished {
-			wf.Status = domain.WorkflowDraft
+			if graphChanged(existing.Graph, wf.Graph) {
+				wf.Status = domain.WorkflowDraft
+			} else {
+				wf.Status = existing.Status
+			}
 		} else {
 			wf.Status = existing.Status
 		}
@@ -479,6 +484,32 @@ func (uc *AdminUsecase) ListSkills(ctx context.Context) ([]domain.Skill, error) 
 		return DefaultSkills(), nil
 	}
 	return skills, nil
+}
+
+// graphChanged 比较两份流程图内容是否一致（忽略 JSON 序列化差异）。
+func graphChanged(a, b domain.WorkflowGraph) bool {
+	ab, err1 := json.Marshal(normalizeGraphForCompare(a))
+	bb, err2 := json.Marshal(normalizeGraphForCompare(b))
+	if err1 != nil || err2 != nil {
+		return true
+	}
+	return string(ab) != string(bb)
+}
+
+func normalizeGraphForCompare(g domain.WorkflowGraph) domain.WorkflowGraph {
+	out := cloneGraph(g)
+	if out.Nodes == nil {
+		out.Nodes = []domain.WorkflowNode{}
+	}
+	if out.Edges == nil {
+		out.Edges = []domain.WorkflowEdge{}
+	}
+	for i := range out.Nodes {
+		if out.Nodes[i].Params == nil {
+			out.Nodes[i].Params = map[string]any{}
+		}
+	}
+	return out
 }
 
 func validateGraph(g domain.WorkflowGraph) error {

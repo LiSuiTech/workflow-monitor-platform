@@ -94,6 +94,10 @@ export const api = {
   listInstances: () => runtime<any[]>('/api/v1/instances'),
   getInstance: (id: string) => runtime<any>(`/api/v1/instances/${id}`),
   startInstance: (body: any) => runtime('/api/v1/instances', { method: 'POST', body: JSON.stringify(body) }),
+  createInstance: (body: any) => runtime('/api/v1/instances', { method: 'POST', body: JSON.stringify(body) }),
+  updateInstance: (id: string, body: any) => runtime('/api/v1/instances/' + id, { method: 'PUT', body: JSON.stringify(body) }),
+  restartInstance: (id: string) => runtime('/api/v1/instances/' + id + '/start', { method: 'POST', body: '{}' }),
+  deleteInstance: (id: string) => runtime('/api/v1/instances/' + id, { method: 'DELETE' }),
   stopInstance: (id: string) => runtime(`/api/v1/instances/${id}/stop`, { method: 'POST', body: '{}' }),
   setLabels: (id: string, labels: string[]) =>
     runtime(`/api/v1/instances/${id}/labels`, { method: 'POST', body: JSON.stringify({ labels }) }),

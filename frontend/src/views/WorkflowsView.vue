@@ -30,7 +30,7 @@
               <RouterLink class="btn secondary" :to="`/workflows/${w.id}`">编排</RouterLink>
               <button class="btn" @click="openBind(w)">绑定设备</button>
               <button class="btn ghost" @click="openEdit(w)">改信息</button>
-              <button class="btn" @click="publish(w)">发布</button>
+              <button v-if="w.status !== 'published'" class="btn" @click="publish(w)">发布</button>
               <button class="btn danger" @click="remove(w)">删除</button>
             </td>
           </tr>
@@ -59,39 +59,34 @@
       </div>
     </ModalDialog>
 
-    <ModalDialog :open="bindOpen" :title="bindTitle" confirm-text="添加绑定" :saving="bindSaving" @cancel="bindOpen=false" @confirm="addBinding">
-      <div class="form-grid">
-        <p class="full muted" style="margin:0">一条 workflow 可绑定多台<strong>同类型</strong>设备，形成一个组合。不同类型请使用不同的 workflow。</p>
+    <ModalDialog :open="bindOpen" :title="bindTitle" confirm-text="保存绑定" :saving="bindSaving" @cancel="bindOpen=false" @confirm="saveBindings">
+      <div class="form-grid bind-dialog">
+        <div class="full bound-summary">
+          <div class="bound-summary-title">当前已绑定设备（{{ boundDevices.length }}）</div>
+          <div v-if="boundDevices.length" class="bound-chips">
+            <span v-for="b in boundDevices" :key="b.id" class="bound-chip">{{ b.device_name || deviceNameOf(b.device_id) }}<em v-if="b.enabled === false">（已停用）</em></span>
+          </div>
+          <div v-else class="muted">尚未绑定设备，请在下方勾选。</div>
+        </div>
+        <p class="full muted" style="margin:0">一条 workflow 可绑定多台<strong>同类型</strong>设备，形成一个组合。不同类型请使用不同的 workflow。勾选即加入，取消勾选即移除，点击「保存绑定」后生效。</p>
         <label class="full">当前流程设备类型
-          <input :value="typeLabel(bindWorkflow?.device_type)" disabled />
-        </label>
-        <label class="full">选择设备（同类型）
-          <select v-model="bindDeviceId">
-            <option value="">请选择设备</option>
-            <option v-for="d in bindableDevices" :key="d.id" :value="d.id">{{ d.name }}（{{ typeLabel(d.type) }}）</option>
+          <select v-model="bindType">
+            <option value="">未指定（显示全部设备）</option>
+            <option value="camera">摄像头</option>
+            <option value="drone">无人机</option>
+            <option value="server">服务器</option>
           </select>
         </label>
-        <div class="full" v-if="bindings.length">
-          <p style="margin:0 0 8px"><strong>已绑定组合</strong></p>
-          <table>
-            <thead><tr><th>设备</th><th>类型</th><th>输入节点</th><th>启用</th><th></th></tr></thead>
-            <tbody>
-              <tr v-for="b in pagedBindings" :key="b.id">
-                <td>{{ b.device_name || b.device_id }}</td>
-                <td>{{ typeLabel(b.device_type) }}</td>
-                <td class="muted">{{ b.node_id || '-' }}</td>
-                <td>{{ b.enabled ? '是' : '否' }}</td>
-                <td><button class="btn danger" type="button" @click="removeBinding(b)">解绑</button></td>
-              </tr>
-            </tbody>
-          </table>
-          <ListPager compact
-            v-model:page="bindPage"
-            v-model:page-size="bindPageSize"
-            :total="bindings.length"
-          />
+        <div class="full">
+          <div class="bound-summary-title">选择设备（同类型，可多选）</div>
+          <div v-if="bindLoading" class="muted">正在加载已绑定设备…</div>
+          <div v-else-if="!bindCandidates.length" class="muted">没有该类型的设备，请先到「设备管理」登记。</div>
+          <label v-for="d in bindCandidates" :key="d.id" class="bind-check" :class="{ on: bindSelected.includes(d.id) }">
+            <input type="checkbox" :value="d.id" v-model="bindSelected" />
+            <span>{{ d.name }}（{{ typeLabel(d.type) }}）</span>
+            <span v-if="boundIds.has(d.id)" class="bound-mark">已绑定</span>
+          </label>
         </div>
-        <p v-else class="full muted">尚未绑定设备。</p>
         <p v-if="bindError" class="banner error full" style="margin:0">{{ bindError }}</p>
       </div>
     </ModalDialog>
@@ -123,7 +118,9 @@ const editingGraph = ref<any>(null)
 const bindOpen = ref(false)
 const bindWorkflow = ref<any | null>(null)
 const bindings = ref<any[]>([])
-const bindDeviceId = ref('')
+const bindType = ref('')
+const bindSelected = ref<string[]>([])
+const bindLoading = ref(false)
 const bindSaving = ref(false)
 const bindError = ref('')
 
@@ -134,19 +131,17 @@ const filtered = computed(() => {
 })
 const pg = usePagination(filtered)
 const { page, pageSize, paged } = pg
-const bpg = usePagination(bindings, 5)
-const { page: bindPage, pageSize: bindPageSize, paged: pagedBindings } = bpg
 
 const bindTitle = computed(() => bindWorkflow.value ? `绑定设备 · ${bindWorkflow.value.name}` : '绑定设备')
-const bindableDevices = computed(() => {
-  const t = bindWorkflow.value?.device_type
-  const bound = new Set(bindings.value.map((b: any) => b.device_id))
-  return devices.value.filter((d: any) => {
-    if (bound.has(d.id)) return false
-    if (!t) return true
-    return d.type === t
-  })
+const boundIds = computed(() => new Set(bindings.value.map((b: any) => b.device_id)))
+const boundDevices = computed(() => bindings.value)
+const bindCandidates = computed(() => {
+  const t = bindType.value
+  return devices.value.filter((d: any) => !t || d.type === t || boundIds.value.has(d.id))
 })
+function deviceNameOf(id: string) {
+  return devices.value.find((d: any) => d.id === id)?.name || (id ? id.slice(0, 8) : '-')
+}
 
 function typeLabel(t?: string) {
   return ({ camera: '摄像头', drone: '无人机', server: '服务器' } as Record<string, string>)[t || ''] || (t || '未指定')
@@ -244,45 +239,74 @@ async function remove(w: any) {
 }
 async function openBind(w: any) {
   bindWorkflow.value = w
-  bindDeviceId.value = ''
   bindError.value = ''
+  bindSelected.value = []
+  bindings.value = bindingsByWf.value[w.id] ? [...bindingsByWf.value[w.id]] : []
+  bindType.value = w.device_type || ''
   bindOpen.value = true
-  bpg.resetPage()
+  bindLoading.value = true
   try {
+    // 重新拉取最新流程信息与绑定，保证回显的是当前已保存的绑定
+    try {
+      const fresh = await api.getWorkflow(w.id)
+      if (fresh) bindWorkflow.value = { ...w, ...fresh }
+    } catch { /* 使用列表中的数据 */ }
     bindings.value = await api.listWorkflowBindings(w.id)
+    bindingsByWf.value = { ...bindingsByWf.value, [w.id]: bindings.value }
+    bindSelected.value = bindings.value.map((b: any) => b.device_id)
+    if (!bindType.value) {
+      const t = bindings.value.find((b: any) => b.device_type)?.device_type
+      if (t) bindType.value = t
+    }
   } catch (e: any) {
-    bindings.value = []
     bindError.value = e.message || String(e)
+  } finally {
+    bindLoading.value = false
   }
 }
-async function addBinding() {
+async function saveBindings() {
   bindError.value = ''
   if (!bindWorkflow.value) return
-  if (!bindDeviceId.value) { bindError.value = '请选择设备'; return }
+  const wfId = bindWorkflow.value.id
   bindSaving.value = true
   try {
-    await api.createWorkflowBinding(bindWorkflow.value.id, { device_id: bindDeviceId.value, enabled: true })
-    bindings.value = await api.listWorkflowBindings(bindWorkflow.value.id)
-    bindDeviceId.value = ''
-    show('ok', '已添加到组合')
+    const want = new Set(bindSelected.value)
+    const current = await api.listWorkflowBindings(wfId)
+    for (const b of current) {
+      if (!want.has(b.device_id)) await api.deleteWorkflowBinding(b.id)
+    }
+    const have = new Set(current.map((b: any) => b.device_id))
+    for (const id of bindSelected.value) {
+      if (!have.has(id)) await api.createWorkflowBinding(wfId, { device_id: id, enabled: true })
+    }
+    // 设备类型有变化时同步保存到流程（仅改设备类型不会影响已发布状态）
+    const newType = bindType.value || ''
+    if (newType !== (bindWorkflow.value.device_type || '')) {
+      const full = await api.getWorkflow(wfId)
+      await api.saveWorkflow({ ...full, device_type: newType || undefined })
+    }
+    bindings.value = await api.listWorkflowBindings(wfId)
+    bindSelected.value = bindings.value.map((b: any) => b.device_id)
+    bindOpen.value = false
+    show('ok', '绑定设备已保存')
     await load()
-    bindWorkflow.value = items.value.find(x => x.id === bindWorkflow.value.id) || bindWorkflow.value
   } catch (e: any) {
     bindError.value = e.message || String(e)
   } finally {
     bindSaving.value = false
   }
 }
-async function removeBinding(b: any) {
-  if (!confirm(`确认解绑设备「${b.device_name || b.device_id}」？`)) return
-  try {
-    await api.deleteWorkflowBinding(b.id)
-    bindings.value = await api.listWorkflowBindings(bindWorkflow.value.id)
-    show('ok', '已解绑')
-    await load()
-  } catch (e: any) {
-    bindError.value = e.message || String(e)
-  }
-}
 onMounted(load)
 </script>
+
+<style scoped>
+.bound-summary { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; }
+.bound-summary-title { font-size: 13px; color: #475569; margin-bottom: 8px; font-weight: 600; }
+.bound-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.bound-chip { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; border-radius: 999px; padding: 3px 12px; font-size: 13px; }
+.bound-chip em { font-style: normal; color: #64748b; }
+.bind-check { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 6px; font-weight: normal; cursor: pointer; }
+.bind-check.on { background: #eff6ff; border-color: #93c5fd; }
+.bind-check input { width: auto; }
+.bound-mark { margin-left: auto; font-size: 12px; color: #1d4ed8; }
+</style>
