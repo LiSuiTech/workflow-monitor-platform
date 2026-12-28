@@ -43,7 +43,9 @@ func main() {
 		helper.Fatalf("init store: %v", err)
 	}
 	uc := biz.NewAdminUsecase(store)
-	httpSrv := server.NewHTTPServer(*addr, service.NewAdminHTTP(uc))
+	adminHTTP := service.NewAdminHTTP(uc)
+	adminHTTP.StartDashboardSampler()
+	httpSrv := server.NewHTTPServer(*addr, adminHTTP)
 
 	app := kratos.New(
 		kratos.Name(Name),

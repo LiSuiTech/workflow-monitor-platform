@@ -110,6 +110,7 @@ export const api = {
   listAlarms: (id: string) => runtime<any[]>(`/api/v1/instances/${id}/alarms`),
   listAlarmRecords: (query: string) => admin<any>('/api/v1/alarms' + (query ? '?' + query : '')),
   getAlarmRecord: (id: string) => admin<any>('/api/v1/alarms/' + id),
+  dashboardOverview: () => admin<any>('/api/v1/dashboard/overview'),
   liveStatus: (id: string) => runtime<any>(`/api/v1/instances/${id}/live`),
 
   getPrometheusConfig: () => admin<any>('/api/v1/platform/prometheus'),

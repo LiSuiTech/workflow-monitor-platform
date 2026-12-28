@@ -9,11 +9,14 @@ import WorkflowEditorView from './views/WorkflowEditorView.vue'
 import InstancesView from './views/InstancesView.vue'
 import LiveMonitorView from './views/LiveMonitorView.vue'
 import AlarmsView from './views/AlarmsView.vue'
+import DashboardView from './views/DashboardView.vue'
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', redirect: '/workflows' },
+    { path: '/', redirect: '/dashboard' },
+    { path: '/dashboard', component: DashboardView },
+    { path: '/settings', component: PlatformSettingsView },
     { path: '/models', component: ModelsView },
     { path: '/algorithms', component: AlgorithmsView },
     { path: '/devices', component: DevicesView },

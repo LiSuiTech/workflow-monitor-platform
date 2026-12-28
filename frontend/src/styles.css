@@ -202,3 +202,9 @@ input, select, textarea {
 .editor-shell { width: 100vw; height: 100vh; overflow: hidden; background: #f7f8fa; display: flex; flex-direction: column; }
 
 .modal-panel:has(.alarm-detail) { width: min(880px, 100%); }
+
+/* 数据看板：深色工业监控风，与左侧深色菜单浑然一体 */
+.layout-dashboard { background: #0f141b; }
+.layout-dashboard .sidebar { background: #0f141b; border-right: 1px solid #1c2533; }
+.layout-dashboard .content { background: #0f141b; padding: 14px; }
+.sidebar nav a.active { background: #1e293b; color: #f8fafc; box-shadow: inset 3px 0 0 #3b82f6; }

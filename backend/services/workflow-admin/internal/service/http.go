@@ -10,10 +10,12 @@ import (
 	"workflow-monitor-platform/pkg/domain"
 	"workflow-monitor-platform/pkg/httpserver"
 	"workflow-monitor-platform/services/workflow-admin/internal/biz"
+	"workflow-monitor-platform/services/workflow-admin/internal/dashboard"
 )
 
 type AdminHTTP struct {
-	uc *biz.AdminUsecase
+	uc   *biz.AdminUsecase
+	dash *dashboard.Sampler
 }
 
 func NewAdminHTTP(uc *biz.AdminUsecase) *AdminHTTP {
@@ -82,6 +84,8 @@ func (h *AdminHTTP) Register(srv *khttp.Server) {
 	r.GET("/api/v1/alarms/{id}", h.getAlarmRecord)
 	r.GET("/api/v1/alarms/{id}/snapshot.jpg", h.alarmMedia(false))
 	r.GET("/api/v1/alarms/{id}/clip.mp4", h.alarmMedia(true))
+
+	r.GET("/api/v1/dashboard/overview", h.dashboardOverview)
 
 	r.GET("/api/v1/platform/prometheus", h.getPrometheus)
 	r.PUT("/api/v1/platform/prometheus", h.putPrometheus)
@@ -540,7 +544,6 @@ func (h *AdminHTTP) disablePushTarget(ctx khttp.Context) error {
 	}
 	return ctx.JSON(200, out)
 }
-
 
 func (h *AdminHTTP) getPrometheus(ctx khttp.Context) error {
 	out, err := h.uc.GetPrometheusConfig(ctx)
