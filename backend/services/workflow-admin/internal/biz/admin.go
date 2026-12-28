@@ -21,6 +21,11 @@ type AdminUsecase struct {
 	store storage.Store
 }
 
+// Store 暴露底层存储，供告警记录等扩展查询使用。
+func (uc *AdminUsecase) Store() storage.Store {
+	return uc.store
+}
+
 func NewAdminUsecase(store storage.Store) *AdminUsecase {
 	return &AdminUsecase{store: store}
 }

@@ -78,6 +78,11 @@ func (h *AdminHTTP) Register(srv *khttp.Server) {
 	r.POST("/api/v1/roi-images", h.uploadROIImage)
 	r.GET("/api/v1/roi-images/{id}", h.getROIImage)
 
+	r.GET("/api/v1/alarms", h.listAlarmRecords)
+	r.GET("/api/v1/alarms/{id}", h.getAlarmRecord)
+	r.GET("/api/v1/alarms/{id}/snapshot.jpg", h.alarmMedia(false))
+	r.GET("/api/v1/alarms/{id}/clip.mp4", h.alarmMedia(true))
+
 	r.GET("/api/v1/platform/prometheus", h.getPrometheus)
 	r.PUT("/api/v1/platform/prometheus", h.putPrometheus)
 	r.POST("/api/v1/platform/prometheus/test", h.testPrometheus)

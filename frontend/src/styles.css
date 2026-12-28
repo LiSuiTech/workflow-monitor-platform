@@ -200,3 +200,5 @@ input, select, textarea {
 .search-box { max-width: 260px; min-width: 160px; }
 
 .editor-shell { width: 100vw; height: 100vh; overflow: hidden; background: #f7f8fa; display: flex; flex-direction: column; }
+
+.modal-panel:has(.alarm-detail) { width: min(880px, 100%); }

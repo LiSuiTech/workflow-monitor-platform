@@ -69,6 +69,16 @@ func (m *Merger) Add(result AlgorithmResult, expectedAlgorithms []string) (Merge
 	b, ok := m.buckets[key]
 	if !ok {
 		if len(m.buckets) >= m.max {
+			m.pruneLocked()
+		}
+		if len(m.buckets) >= m.max {
+			for key, existing := range m.buckets {
+				if existing.emitted {
+					delete(m.buckets, key)
+				}
+			}
+		}
+		if len(m.buckets) >= m.max {
 			return MergedFrame{}, false, ErrCapacity
 		}
 		b = &bucket{frame: result.Frame, expected: stringSet(expectedAlgorithms), results: make(map[string]AlgorithmResult), created: m.now()}

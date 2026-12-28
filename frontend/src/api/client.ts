@@ -1,6 +1,7 @@
 const ADMIN_BASE = import.meta.env.VITE_ADMIN_API || ''
 const runtimeEnv = import.meta.env.VITE_RUNTIME_API
 const RUNTIME_BASE = runtimeEnv ? runtimeEnv : (import.meta.env.DEV ? 'http://127.0.0.1:8082' : '/runtime-api')
+export const runtimeBase = RUNTIME_BASE
 
 // 接口失败时后端返回 {"error":"中文原因"}。页面只显示其中的原因，解析不了再显示原文。
 export function errorMessageFromBody(body: string, fallback = ''): string {
@@ -107,6 +108,9 @@ export const api = {
   switchAlgorithm: (id: string, node_id: string, algorithm_id: string) =>
     runtime(`/api/v1/instances/${id}/switch-algorithm`, { method: 'POST', body: JSON.stringify({ node_id, algorithm_id }) }),
   listAlarms: (id: string) => runtime<any[]>(`/api/v1/instances/${id}/alarms`),
+  listAlarmRecords: (query: string) => admin<any>('/api/v1/alarms' + (query ? '?' + query : '')),
+  getAlarmRecord: (id: string) => admin<any>('/api/v1/alarms/' + id),
+  liveStatus: (id: string) => runtime<any>(`/api/v1/instances/${id}/live`),
 
   getPrometheusConfig: () => admin<any>('/api/v1/platform/prometheus'),
   savePrometheusConfig: (body: any) => admin('/api/v1/platform/prometheus', { method: 'PUT', body: JSON.stringify(body) }),

@@ -29,6 +29,7 @@ type RuntimeUsecase struct {
 	workers    map[string]*instanceWorker
 	frameLocks map[string]*sync.Mutex
 	mergers    map[string]*merge.Merger
+	live       *liveHub
 }
 
 func NewRuntimeUsecase(store storage.Store, state storage.RuntimeState) *RuntimeUsecase {
@@ -36,7 +37,7 @@ func NewRuntimeUsecase(store storage.Store, state storage.RuntimeState) *Runtime
 	return &RuntimeUsecase{
 		store: store, state: state, scheduler: engine.NewScheduler(), processor: engine.NewFrameProcessor(),
 		workerCtx: ctx, cancel: cancel, workers: map[string]*instanceWorker{},
-		frameLocks: map[string]*sync.Mutex{}, mergers: map[string]*merge.Merger{},
+		frameLocks: map[string]*sync.Mutex{}, mergers: map[string]*merge.Merger{}, live: newLiveHub(),
 	}
 }
 
@@ -337,6 +338,8 @@ func (uc *RuntimeUsecase) IngestDetections(ctx context.Context, instanceID, devi
 	for i := range res.Alarms {
 		_ = uc.store.SaveAlarm(ctx, &res.Alarms[i])
 	}
+	// 注入检测的告警同样写入持久化告警记录表（无视频帧，故没有抓拍图）。
+	uc.recordAlarms(ctx, inst, res.Alarms, res.Detections)
 	return res, nil
 }
 

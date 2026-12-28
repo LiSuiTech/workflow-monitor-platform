@@ -301,6 +301,7 @@ func (uc *RuntimeUsecase) ProcessVideoFrame(ctx context.Context, instanceID, dev
 	if err := uc.saveAndPushAlarms(ctx, inst, res.Alarms, res.Detections, &meta); err != nil {
 		postErr = errors.Join(postErr, err)
 	}
+	uc.rememberLiveFrame(inst, deviceID, meta, res)
 	return res, errors.Join(inferErr, postErr)
 }
 
@@ -492,14 +493,35 @@ func (uc *RuntimeUsecase) saveAndPushAlarms(ctx context.Context, inst *domain.Wo
 			allErr = errors.Join(allErr, err)
 			continue
 		}
+		// 持久化告警记录：补全检测目标列表与抓拍图对象。
+		if rs := uc.alarmRecords(); rs != nil {
+			_ = rs.SaveAlarmRecord(ctx, &alarm, detections)
+		}
 		if uc.adapters.Pusher == nil {
+			reason := "推送组件未启用，仅记录告警"
+			if len(pushNodes) == 0 {
+				reason = "流程未配置数据推送节点，仅记录告警"
+			}
+			uc.recordAlarmPush(ctx, alarm.ID, "", PushStatusRecorded, reason)
 			continue
 		}
+		if len(pushNodes) == 0 {
+			uc.recordAlarmPush(ctx, alarm.ID, "", PushStatusRecorded, "流程未配置数据推送节点，仅记录告警")
+		}
+		pushStatus, pushTarget, pushError := "", "", ""
 		for _, node := range pushNodes {
 			params, err := engine.NodeParamsOf[domain.DataPushParams](node)
 			if err != nil {
 				allErr = errors.Join(allErr, err)
+				pushStatus, pushError = PushStatusFailed, err.Error()
 				continue
+			}
+			targetID, _ := node.Params["push_target_id"].(string)
+			targetName := ""
+			if strings.TrimSpace(targetID) != "" {
+				if t, terr := uc.store.GetPushTarget(ctx, strings.TrimSpace(targetID)); terr == nil && t != nil {
+					targetName = t.Name
+				}
 			}
 			if err := uc.resolvePushTarget(ctx, node, &params); err != nil {
 				if alarm.Evidence == nil {
@@ -508,8 +530,16 @@ func (uc *RuntimeUsecase) saveAndPushAlarms(ctx context.Context, inst *domain.Wo
 				alarm.Evidence["push_error"] = err.Error()
 				_ = uc.store.SaveAlarm(ctx, &alarm)
 				allErr = errors.Join(allErr, fmt.Errorf("data push node %s: %w", node.ID, err))
+				if pushStatus != PushStatusPushed {
+					pushStatus, pushError = PushStatusSkipped, err.Error()
+					if !isPushSkippedReason(err.Error()) {
+						pushStatus = PushStatusFailed
+					}
+					pushTarget = pushTargetLabel(targetName, "")
+				}
 				continue
 			}
+			label := pushTargetLabel(targetName, params.Endpoint)
 			if err := uc.adapters.Pusher.Push(ctx, alarm, params); err != nil {
 				if alarm.Evidence == nil {
 					alarm.Evidence = map[string]any{}
@@ -517,7 +547,15 @@ func (uc *RuntimeUsecase) saveAndPushAlarms(ctx context.Context, inst *domain.Wo
 				alarm.Evidence["push_error"] = err.Error()
 				_ = uc.store.SaveAlarm(ctx, &alarm)
 				allErr = errors.Join(allErr, fmt.Errorf("data push node %s: %w", node.ID, err))
+				if pushStatus != PushStatusPushed {
+					pushStatus, pushTarget, pushError = PushStatusFailed, label, err.Error()
+				}
+				continue
 			}
+			pushStatus, pushTarget, pushError = PushStatusPushed, label, ""
+		}
+		if pushStatus != "" {
+			uc.recordAlarmPush(ctx, alarm.ID, pushTarget, pushStatus, pushError)
 		}
 	}
 	return allErr

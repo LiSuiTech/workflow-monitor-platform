@@ -156,3 +156,55 @@ func hmacSHA256(key []byte, data string) []byte {
 	_, _ = h.Write([]byte(data))
 	return h.Sum(nil)
 }
+
+// Get 读取对象内容（用于后端代理告警抓拍图/视频，避免向前端暴露会过期的预签名地址）。
+func (s *MinIOStore) Get(ctx context.Context, key string) ([]byte, string, error) {
+	u, err := url.Parse(fmt.Sprintf("%s/%s/%s", s.cfg.Endpoint, s.cfg.Bucket, strings.TrimLeft(key, "/")))
+	if err != nil {
+		return nil, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := s.signGet(req); err != nil {
+		return nil, "", err
+	}
+	res, err := s.client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+		return nil, "", fmt.Errorf("minio get %s: status %d: %s", key, res.StatusCode, strings.TrimSpace(string(body)))
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, 256<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	ct := res.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	return data, ct, nil
+}
+
+func (s *MinIOStore) signGet(req *http.Request) error {
+	now := time.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	payloadHash := hashHex(nil)
+	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
+	req.Header.Set("X-Amz-Date", amzDate)
+	host := req.URL.Host
+	nl := awsNL()
+	canonicalHeaders := "host:" + host + nl + "x-amz-content-sha256:" + payloadHash + nl + "x-amz-date:" + amzDate + nl
+	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+	canonicalRequest := strings.Join([]string{req.Method, req.URL.EscapedPath(), "", canonicalHeaders, signedHeaders, payloadHash}, nl)
+	scope := dateStamp + "/" + s.region + "/s3/aws4_request"
+	stringToSign := strings.Join([]string{"AWS4-HMAC-SHA256", amzDate, scope, hashHex([]byte(canonicalRequest))}, nl)
+	sig := hex.EncodeToString(signAWS(s.cfg.SecretKey, dateStamp, s.region, "s3", stringToSign))
+	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s/%s/s3/aws4_request, SignedHeaders=%s, Signature=%s", s.cfg.AccessKey, dateStamp, s.region, signedHeaders, sig))
+	return nil
+}

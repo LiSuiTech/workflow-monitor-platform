@@ -8,6 +8,8 @@
       <nav>
         <RouterLink to="/workflows">Workflow 编排</RouterLink>
         <RouterLink to="/instances">运行实例</RouterLink>
+        <RouterLink to="/live">实时监控</RouterLink>
+        <RouterLink to="/alarms">告警记录</RouterLink>
         <RouterLink to="/algorithms">算法注册</RouterLink>
         <RouterLink to="/models">模型库</RouterLink>
         <RouterLink to="/devices">设备注册</RouterLink>

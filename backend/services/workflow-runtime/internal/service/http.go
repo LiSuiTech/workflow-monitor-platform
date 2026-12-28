@@ -40,6 +40,10 @@ func (h *RuntimeHTTP) Register(srv *khttp.Server) {
 
 	r.POST("/api/v1/instances/{id}/ingest", h.ingest)
 	r.GET("/api/v1/instances/{id}/alarms", h.listAlarms)
+	r.GET("/api/v1/instances/{id}/live", h.liveStatus)
+	r.GET("/api/v1/instances/{id}/stream/snapshot.jpg", h.liveSnapshot)
+	r.GET("/api/v1/instances/{id}/stream/annotated.mjpeg", h.liveMJPEG(true))
+	r.GET("/api/v1/instances/{id}/stream/raw.mjpeg", h.liveMJPEG(false))
 }
 
 func pathID(ctx khttp.Context) string { return ctx.Vars().Get("id") }
