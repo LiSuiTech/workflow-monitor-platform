@@ -1097,15 +1097,16 @@ onMounted(async () => {
 .wf-port.left.primary { left: -6px; top: 44px; }
 .wf-port.left.secondary { left: -6px; top: 68px; }
 .wf-port.right { right: -6px; top: 51px; }
-.wf-rule-outs { border-top: 1px dashed #e5e7eb; margin: 0 12px; padding-top: 6px; }
-.wf-rule-out { position: relative; height: 24px; display: flex; align-items: center; justify-content: flex-end; }
-.wf-rule-out-label { font-size: 11px; color: #334155; background: #f1f5f9; border-radius: 4px; padding: 1px 6px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-rule-outs { border-top: 1px dashed #e5e7eb; margin: 0; padding: 6px 0 0; }
+.wf-rule-out { position: relative; height: 24px; display: flex; align-items: center; justify-content: flex-start; padding: 0 18px 0 16px; box-sizing: border-box; }
+.wf-rule-out:nth-child(odd) { background: #f8fafc; }
+.wf-rule-out-label { display: block; min-width: 0; flex: 1; font-size: 12px; color: #334155; background: transparent; padding: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-port.right.rule { top: 6px; right: -18px; }
 .wf-port.gray { background: #94a3b8; }
 /* 右侧唯一的蓝色 +：骑在卡片右边缘上，取代原来的绿色输出接点 */
 .wf-node-plus { position: absolute; right: -11px; top: 46px; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1.5px solid #2563eb; background: #2563eb; color: #ffffff; font-size: 14px; line-height: 1; display: grid; place-items: center; cursor: crosshair; opacity: 1; transition: background 0.15s, box-shadow 0.15s; box-shadow: 0 0 0 2px #ffffff, 0 2px 6px rgba(37,99,235,0.25); z-index: 3; touch-action: none; }
 .wf-node-plus:hover { background: #1d4ed8; border-color: #1d4ed8; box-shadow: 0 0 0 2px #ffffff, 0 0 0 5px rgba(37,99,235,0.18); }
-.wf-rule-out .wf-node-plus.rule { right: -24px; top: 2px; width: 20px; height: 20px; }
+.wf-rule-out .wf-node-plus.rule { right: -11px; top: 2px; width: 20px; height: 20px; }
 
 /* 左侧浮动「添加节点」组件库面板 */
 .wf-left-panel { position: absolute; top: 54px; left: 16px; bottom: 16px; width: 256px; background: #ffffff; border: 1px solid #eef0f4; border-radius: 14px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08); display: flex; flex-direction: column; z-index: 25; overflow: hidden; }
