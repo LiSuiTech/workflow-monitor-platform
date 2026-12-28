@@ -62,10 +62,10 @@
         <thead><tr><th>时间</th><th>标签</th><th>置信度</th><th>设备</th></tr></thead>
         <tbody>
           <tr v-for="a in pagedAlarms" :key="a.id">
-            <td>{{ a.created_at }}</td>
+            <td>{{ formatBeijing(a.created_at) }}</td>
             <td>{{ a.label }}</td>
-            <td>{{ a.confidence }}</td>
-            <td>{{ a.device_id }}</td>
+            <td>{{ formatConfidence(a.confidence) }}</td>
+            <td>{{ deviceName(a.device_id) }}</td>
           </tr>
         </tbody>
       </table>
@@ -249,6 +249,34 @@ async function stop(id: string) {
   } catch (e: any) {
     showErr(e.message || String(e))
   }
+}
+
+function formatBeijing(v: string) {
+  if (!v) return '-'
+  const d = new Date(v)
+  if (Number.isNaN(d.getTime())) return v
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(d)
+  const get = (t: string) => parts.find(p => p.type === t)?.value || ''
+  return get('year') + '-' + get('month') + '-' + get('day') + ' ' + get('hour') + ':' + get('minute') + ':' + get('second')
+}
+
+function formatConfidence(v: unknown) {
+  const n = Number(v)
+  return Number.isFinite(n) ? n.toFixed(2) : '-'
+}
+
+function deviceName(id: string) {
+  if (!id) {
+    const ids: string[] = selected.value?.device_ids || []
+    if (ids.length === 1) id = ids[0]
+    else return '-'
+  }
+  return devices.value.find((d) => d.id === id)?.name || id
 }
 
 function closeDetail() {

@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"strings"
 	"sync"
 
 	"golang.org/x/image/font"
@@ -23,6 +24,9 @@ var (
 	fontOnce sync.Once
 	cjkFace  font.Face
 	fontErr  error
+	// fontMu guards cjkFace: a font.Face is not safe for concurrent use, and
+	// several live MJPEG streams plus alarm snapshots render labels in parallel.
+	fontMu sync.Mutex
 )
 
 func loadFace(size float64) (font.Face, error) {
@@ -37,24 +41,86 @@ func loadFace(size float64) (font.Face, error) {
 	return cjkFace, fontErr
 }
 
-var labelColors = []color.RGBA{
-	{R: 34, G: 197, B: 94, A: 255},
-	{R: 59, G: 130, B: 246, A: 255},
-	{R: 249, G: 115, B: 22, A: 255},
-	{R: 236, G: 72, B: 153, A: 255},
-	{R: 168, G: 85, B: 247, A: 255},
-	{R: 234, G: 179, B: 8, A: 255},
-}
+// Category colors keep the same object type the same color across the live
+// view and alarm snapshots.
+var (
+	colorPerson     = color.RGBA{R: 34, G: 197, B: 94, A: 255}   // 行人：绿色
+	colorMotor      = color.RGBA{R: 37, G: 99, B: 235, A: 255}   // 机动车：蓝色
+	colorNonMotor   = color.RGBA{R: 249, G: 115, B: 22, A: 255}  // 非机动车：橙色
+	colorOtherClass = color.RGBA{R: 168, G: 85, B: 247, A: 255}  // 其它类别：紫色
+)
+
+var (
+	personLabels = map[string]bool{
+		"人": true, "行人": true, "人员": true, "person": true, "pedestrian": true,
+	}
+	// Checked before motor vehicles so that "非机动车" is not matched by "机动车".
+	nonMotorLabels = map[string]bool{
+		"自行车": true, "电动车": true, "摩托车": true, "电动车/摩托车": true, "非机动车": true,
+		"bicycle": true, "motorcycle": true, "motorbike": true,
+	}
+	motorLabels = map[string]bool{
+		"小汽车": true, "汽车": true, "轿车": true, "车": true, "机动车": true, "货车": true, "卡车": true,
+		"公交车": true, "巴士": true, "car": true, "truck": true, "bus": true, "van": true,
+	}
+)
 
 func colorFor(label string) color.RGBA {
-	if label == "人" || label == "person" {
-		return color.RGBA{R: 34, G: 197, B: 94, A: 255}
+	key := strings.ToLower(strings.TrimSpace(label))
+	switch {
+	case personLabels[key]:
+		return colorPerson
+	case nonMotorLabels[key]:
+		return colorNonMotor
+	case motorLabels[key]:
+		return colorMotor
+	default:
+		return colorOtherClass
 	}
-	sum := 0
-	for _, r := range label {
-		sum += int(r)
+}
+
+// DrawLabeledDetections draws category-colored boxes with a Chinese label and a
+// two-decimal confidence on an RGB frame (used for alarm snapshots).
+func DrawLabeledDetections(rgb []byte, width, height int, detections []domain.Detection) error {
+	if width <= 0 || height <= 0 || len(rgb) != width*height*3 {
+		return fmt.Errorf("RGB buffer does not match frame dimensions")
 	}
-	return labelColors[sum%len(labelColors)]
+	img := rgbToRGBA(rgb, width, height)
+	drawDetectionBoxes(img, width, height, detections)
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			o := img.PixOffset(x, y)
+			i := (y*width + x) * 3
+			rgb[i], rgb[i+1], rgb[i+2] = img.Pix[o], img.Pix[o+1], img.Pix[o+2]
+		}
+	}
+	return nil
+}
+
+func drawDetectionBoxes(img *image.RGBA, width, height int, detections []domain.Detection) {
+	for _, det := range detections {
+		x1 := int(det.BBox.X * float64(width))
+		y1 := int(det.BBox.Y * float64(height))
+		x2 := int((det.BBox.X + det.BBox.Width) * float64(width))
+		y2 := int((det.BBox.Y + det.BBox.Height) * float64(height))
+		c := colorFor(det.Label)
+		strokeRect(img, image.Rect(x1, y1, x2, y2), c, 3)
+		label := fmt.Sprintf("%s %.2f", det.Label, det.Confidence)
+		tw := textWidth(label)
+		ty := y1 - 4
+		if ty < 20 {
+			ty = y1 + 20
+		}
+		lx := x1
+		if lx+tw+8 > width {
+			lx = width - tw - 8
+		}
+		if lx < 0 {
+			lx = 0
+		}
+		fillRect(img, image.Rect(lx, ty-18, lx+tw+8, ty+6), c)
+		drawText(img, lx+4, ty, label, color.White)
+	}
 }
 
 func rgbToRGBA(rgb []byte, width, height int) *image.RGBA {
@@ -120,6 +186,8 @@ func drawText(img *image.RGBA, x, y int, text string, c color.Color) {
 	if err != nil || face == nil {
 		return
 	}
+	fontMu.Lock()
+	defer fontMu.Unlock()
 	d := &font.Drawer{Dst: img, Src: image.NewUniform(c), Face: face, Dot: fixed.P(x, y)}
 	d.DrawString(text)
 }
@@ -129,6 +197,8 @@ func textWidth(text string) int {
 	if err != nil || face == nil {
 		return len([]rune(text)) * 10
 	}
+	fontMu.Lock()
+	defer fontMu.Unlock()
 	return font.MeasureString(face, text).Ceil()
 }
 
@@ -172,22 +242,7 @@ func EncodeLiveJPEG(rgb []byte, width, height int, overlay *LiveOverlay) ([]byte
 				drawText(img, 12, 28, "ROI ON", color.White)
 			}
 		}
-		for _, det := range overlay.Detections {
-			x1 := int(det.BBox.X * float64(width))
-			y1 := int(det.BBox.Y * float64(height))
-			x2 := int((det.BBox.X + det.BBox.Width) * float64(width))
-			y2 := int((det.BBox.Y + det.BBox.Height) * float64(height))
-			c := colorFor(det.Label)
-			strokeRect(img, image.Rect(x1, y1, x2, y2), c, 3)
-			label := fmt.Sprintf("%s %.2f", det.Label, det.Confidence)
-			tw := textWidth(label)
-			ty := y1 - 4
-			if ty < 20 {
-				ty = y1 + 20
-			}
-			fillRect(img, image.Rect(x1, ty-18, x1+tw+8, ty+6), c)
-			drawText(img, x1+4, ty, label, color.White)
-		}
+		drawDetectionBoxes(img, width, height, overlay.Detections)
 	}
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {

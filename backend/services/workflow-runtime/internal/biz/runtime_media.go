@@ -574,7 +574,8 @@ func frameDisplayMode(meta ports.FrameMeta) domain.DisplayMode {
 	return domain.DisplayMode(g.DisplayMode)
 }
 
-// resolveInputDevices 解析输入节点对应的设备：优先绑定表，其次节点参数里的旧 device_id，再次实例 device_ids。
+// resolveInputDevices 解析输入节点对应的设备：实例启动时选定的 device_ids 优先（同一流程绑定多台设备时，
+// 每个实例只处理自己选定的设备）；实例没有设备时再看绑定表，其次节点参数里的旧 device_id。
 func (uc *RuntimeUsecase) resolveInputDevices(ctx context.Context, inst *domain.WorkflowInstance, node domain.WorkflowNode, paramDeviceID string, paramDeviceIDs []string) ([]string, error) {
 	out := []string{}
 	seen := map[string]bool{}
@@ -582,6 +583,12 @@ func (uc *RuntimeUsecase) resolveInputDevices(ctx context.Context, inst *domain.
 		if id == "" || seen[id] { return }
 		seen[id] = true
 		out = append(out, id)
+	}
+	if len(inst.DeviceIDs) > 0 {
+		for _, id := range inst.DeviceIDs {
+			add(id)
+		}
+		return out, nil
 	}
 	bindings, err := uc.store.ListWorkflowBindings(ctx, inst.WorkflowID)
 	if err == nil {

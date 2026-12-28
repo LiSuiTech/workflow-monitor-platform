@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/jpeg"
 
-	"workflow-monitor-platform/pkg/contracts"
 	"workflow-monitor-platform/pkg/domain"
 	"workflow-monitor-platform/pkg/media"
 	"workflow-monitor-platform/pkg/ports"
@@ -39,15 +38,8 @@ func AnnotateRGB(meta ports.FrameMeta, detections []domain.Detection) ([]byte, e
 		return nil, fmt.Errorf("frame has no RGB bytes")
 	}
 	rgb := append([]byte(nil), meta.RGB...)
-	converted := make([]contracts.AnnotatedDetection, 0, len(detections))
-	for _, d := range detections {
-		item, err := ports.DetectionToContracts(d)
-		if err != nil {
-			continue
-		}
-		converted = append(converted, item)
-	}
-	if err := media.DrawDetections(rgb, meta.Width, meta.Height, converted); err != nil {
+	// Same category colors and Chinese label + confidence as the live view.
+	if err := media.DrawLabeledDetections(rgb, meta.Width, meta.Height, detections); err != nil {
 		return nil, err
 	}
 	return rgb, nil
