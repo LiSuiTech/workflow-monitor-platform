@@ -78,9 +78,9 @@ func (DefaultModelBatchPlanner) Plan(nodes []InferNodeRef, activeLabels []string
 			algorithmID = modelID
 		}
 		a.algorithms[algorithmID] = struct{}{}
-		labels := n.Labels
+		labels := activeLabels
 		if len(labels) == 0 {
-			labels = activeLabels
+			labels = n.Labels
 		}
 		for _, l := range labels {
 			a.labels[l] = struct{}{}
