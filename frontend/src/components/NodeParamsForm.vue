@@ -449,6 +449,70 @@
           <label>最大 IoU（0不限）<input type="number" step="0.05" min="0" max="1" v-model.number="local.max_iou" /></label>
         </div>
       </template>
+      <template v-else-if="local.filter_kind === 'ppe_wear'">
+        <div class="two-col">
+          <label>人员类别 <input v-model="local.person_label" placeholder="人" /></label>
+          <label>物品类别 <input v-model="local.item_label" placeholder="安全帽" /></label>
+        </div>
+        <label>匹配区域
+          <select v-model="local.match_region">
+            <option value="head">头部（人员框顶部）</option>
+            <option value="torso">躯干带</option>
+            <option value="full">整个人员框</option>
+          </select>
+        </label>
+        <p class="muted">无姿态/头部检测框时，用人框相对区域近似：头部默认取人员框顶部比例，躯干取中间带。物品中心落入该区域，或与区域重叠比例达标，视为已佩戴；手里拎着（明显不在头部）不算佩戴。</p>
+        <div class="two-col" v-if="(local.match_region || 'head') === 'head'">
+          <label>头部区域占人员框高度比例 <input type="number" step="0.05" min="0.1" max="0.8" v-model.number="local.region_top_ratio" /></label>
+          <label>物品与区域最小重叠比例 <input type="number" step="0.05" min="0" max="1" v-model.number="local.min_item_overlap" /></label>
+        </div>
+        <div class="two-col" v-else-if="local.match_region === 'torso'">
+          <label>躯干起始比例 <input type="number" step="0.05" min="0" max="1" v-model.number="local.region_y0_ratio" /></label>
+          <label>躯干结束比例 <input type="number" step="0.05" min="0" max="1" v-model.number="local.region_y1_ratio" /></label>
+        </div>
+        <div class="two-col" v-else>
+          <label>物品与区域最小重叠比例 <input type="number" step="0.05" min="0" max="1" v-model.number="local.min_item_overlap" /></label>
+        </div>
+        <div class="two-col">
+          <label>输出模式
+            <select v-model="local.emit_mode">
+              <option value="not_worn">未佩戴（违规）</option>
+              <option value="worn">已佩戴（合规）</option>
+            </select>
+          </label>
+          <label>命中后标签 <input v-model="local.result_label" placeholder="未戴安全帽" /></label>
+        </div>
+        <label>风险级别提示（写入 evidence.severity，可接多规则/级别映射）
+          <select v-model="local.severity_hint">
+            <option value="">不设置</option>
+            <option value="high">高危违规</option>
+            <option value="medium">中危预警</option>
+            <option value="low">安全合规</option>
+          </select>
+        </label>
+      </template>
+      <template v-else-if="local.filter_kind === 'proximity'">
+        <div class="two-col">
+          <label>人员类别 <input v-model="local.label_a" placeholder="人" /></label>
+          <label>机械类别 <input v-model="local.label_b" placeholder="挖掘机" /></label>
+        </div>
+        <label>距离算法
+          <select v-model="local.distance_mode">
+            <option value="bbox_gap">框间距 bbox_gap（归一化坐标下两框最近点间距，相交为 0）</option>
+            <option value="center_normalized">中心点归一化距离 center_normalized</option>
+          </select>
+        </label>
+        <label>最大距离阈值（归一化 0~1） <input type="number" step="0.01" min="0" max="1" v-model.number="local.max_distance" /></label>
+        <p class="muted">距离小于等于阈值时命中并保留双方目标。这与「目标重叠过滤」的 IoU 不同，能表达靠近但未重叠的危险距离。</p>
+        <label>风险级别提示
+          <select v-model="local.severity_hint">
+            <option value="">不设置</option>
+            <option value="high">高危违规</option>
+            <option value="medium">中危预警</option>
+            <option value="low">安全合规</option>
+          </select>
+        </label>
+      </template>
       <template v-else-if="local.filter_kind === 'text'">
         <label>正则表达式 <input v-model="local.pattern" placeholder="^陕A[A-Z0-9]{5}$" /></label>
         <label class="inline-check"><input type="checkbox" v-model="local.negate" /> 取反（排除匹配项）</label>
@@ -464,6 +528,8 @@
               <option value="category">类别过滤</option>
               <option value="duration">目标持续时间过滤</option>
               <option value="overlap">目标重叠过滤 (IoU)</option>
+              <option value="ppe_wear">佩戴关系判断</option>
+              <option value="proximity">人机距离判断</option>
               <option value="text">文本正则过滤</option>
             </select>
           </label>

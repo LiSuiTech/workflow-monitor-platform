@@ -573,6 +573,20 @@ func (n *ConditionFilterNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
 			}
 			p.Detections = kept
 		}
+
+	case "ppe_wear":
+		p.Detections = filterPPEWear(p.Detections, n.params)
+		meta["ppe_wear_count"] = len(p.Detections)
+		meta["ppe_match_basis"] = "人员框相对区域（无姿态/头部模型时用人框上部或躯干带近似）"
+
+	case "proximity":
+		p.Detections = filterProximity(p.Detections, n.params)
+		meta["proximity_count"] = len(p.Detections)
+		mode := strings.TrimSpace(n.params.DistanceMode)
+		if mode == "" {
+			mode = "bbox_gap"
+		}
+		meta["proximity_distance_mode"] = mode
 	}
 
 	appendPath(&p, "wm/condition_filter")

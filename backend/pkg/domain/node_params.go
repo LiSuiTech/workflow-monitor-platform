@@ -159,6 +159,22 @@ type ConditionFilterParams struct {
 	MaxIoU         float64  `json:"max_iou,omitempty"`
 	Pattern        string   `json:"pattern,omitempty"`
 	Negate         bool     `json:"negate,omitempty"`
+
+	// ppe_wear
+	PersonLabel     string  `json:"person_label,omitempty"`
+	ItemLabel       string  `json:"item_label,omitempty"`
+	MatchRegion     string  `json:"match_region,omitempty"`
+	RegionTopRatio  float64 `json:"region_top_ratio,omitempty"`
+	RegionY0Ratio   float64 `json:"region_y0_ratio,omitempty"`
+	RegionY1Ratio   float64 `json:"region_y1_ratio,omitempty"`
+	MinItemOverlap  float64 `json:"min_item_overlap,omitempty"`
+	EmitMode        string  `json:"emit_mode,omitempty"`
+	ResultLabel     string  `json:"result_label,omitempty"`
+	SeverityHint    string  `json:"severity_hint,omitempty"`
+
+	// proximity
+	DistanceMode string  `json:"distance_mode,omitempty"`
+	MaxDistance  float64 `json:"max_distance,omitempty"`
 }
 
 // CountStatParams 区域计数统计组件参数。
