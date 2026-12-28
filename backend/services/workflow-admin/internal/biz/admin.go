@@ -44,10 +44,12 @@ func (uc *AdminUsecase) CreateModel(ctx context.Context, m *domain.Model) (*doma
 		m.DefaultThresholds = map[string]float64{}
 	}
 	m.Enabled = true
+	normalizeAccess(m)
 	if err := uc.store.SaveModel(ctx, m); err != nil {
 		return nil, err
 	}
-	return m, nil
+	r := RedactModel(*m)
+	return &r, nil
 }
 
 func (uc *AdminUsecase) UpdateModel(ctx context.Context, m *domain.Model) (*domain.Model, error) {
@@ -65,6 +67,14 @@ func (uc *AdminUsecase) UpdateModel(ctx context.Context, m *domain.Model) (*doma
 		m.DefaultThresholds = existing.DefaultThresholds
 	}
 	m.CreatedAt = existing.CreatedAt
+	if m.APIKey == "" {
+		m.APIKey = existing.APIKey
+	}
+	if m.AccessMode == "" {
+		m.AccessMode = existing.AccessMode
+	}
+	m.DeployStatus, m.DeployError = existing.DeployStatus, existing.DeployError
+	normalizeAccess(m)
 	if err := uc.store.SaveModel(ctx, m); err != nil {
 		return nil, err
 	}

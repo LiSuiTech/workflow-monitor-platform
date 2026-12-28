@@ -47,38 +47,42 @@ const (
 type NodeType string
 
 const (
-	NodeInputSource    NodeType = "input_source"     // 通用输入源
-	NodeVideoIn        NodeType = "video_in"        // 兼容旧：视频接入
-	NodeLogMetricIn    NodeType = "log_metric_in"   // 兼容旧：日志指标接入
-	NodeLabelDetect    NodeType = "label_detect"    // N3
-	NodeThreshold      NodeType = "threshold"       // N4
-	NodeROI            NodeType = "roi"             // N5
-	NodeMonitorScope   NodeType = "monitor_scope"   // N6
-	NodeTrackRule      NodeType = "track_rule"      // N7
-	NodeMerge          NodeType = "merge"           // N8
-	NodeFaultCorrelate NodeType = "fault_correlate" // N9
-	NodeAlarmGate      NodeType = "alarm_gate"      // N10
-	NodeDataPush       NodeType = "data_push"       // N11
-	NodeAnnotatedStream NodeType = "annotated_stream" // 标注直播流输出
-	NodeVLMVerify       NodeType = "vlm_verify"       // VLM 复判
-	NodeROICrop         NodeType = "roi_crop"         // 区域裁剪
-	NodePythonPost      NodeType = "python_post"      // Python 后处理
-	NodeConditionFilter NodeType = "condition_filter" // 条件过滤
-	NodeCountStat       NodeType = "count_stat"       // 区域计数统计
-	NodeMetricAnomaly   NodeType = "metric_anomaly"   // 时序异常推理（服务器监控）
-	NodeLLMJudge        NodeType = "llm_judge"        // LLM 智能研判（服务器监控）
-	NodeListFilter      NodeType = "list_filter"      // 列表条件过滤（服务器监控）
-	NodeParamJudge      NodeType = "param_judge"      // 模型参数条件判断
-	NodeDurationWindow  NodeType = "duration_window"  // 持续窗口 / 防抖
-	NodeOpsWebhook      NodeType = "ops_webhook"      // 运维回调 / 处置触发
-	NodeTrendForecast   NodeType = "trend_forecast"   // 趋势预测（服务器监控）
-	NodeLogAnomaly      NodeType = "log_anomaly"      // 日志异常识别（服务器监控）
-	NodeMetricThreshold NodeType = "metric_threshold" // 指标阈值判断（服务器监控）
-	NodeNoDataAlert     NodeType = "no_data_alert"    // 无数据告警（服务器监控）
-	NodeSilenceWindow   NodeType = "silence_window"   // 静默或维护窗口（服务器监控）
-	NodeSeverityMap     NodeType = "severity_map"     // 告警级别映射（服务器监控）
-	NodeAlertRecovery   NodeType = "alert_recovery"   // 告警恢复通知（服务器监控）
-	NodeTicketOutput    NodeType = "ticket_output"    // 工单输出（服务器监控）
+	NodeInputSource     NodeType = "input_source"       // 通用输入源
+	NodeVideoIn         NodeType = "video_in"           // 兼容旧：视频接入
+	NodeLogMetricIn     NodeType = "log_metric_in"      // 兼容旧：日志指标接入
+	NodeLabelDetect     NodeType = "label_detect"       // N3
+	NodeThreshold       NodeType = "threshold"          // N4
+	NodeROI             NodeType = "roi"                // N5
+	NodeMonitorScope    NodeType = "monitor_scope"      // N6
+	NodeTrackRule       NodeType = "track_rule"         // N7
+	NodeMerge           NodeType = "merge"              // N8
+	NodeFaultCorrelate  NodeType = "fault_correlate"    // N9
+	NodeAlarmGate       NodeType = "alarm_gate"         // N10
+	NodeDataPush        NodeType = "data_push"          // N11
+	NodeAnnotatedStream NodeType = "annotated_stream"   // 标注直播流输出
+	NodeVLMVerify       NodeType = "vlm_verify"         // VLM 复判
+	NodeROICrop         NodeType = "roi_crop"           // 区域裁剪
+	NodePythonPost      NodeType = "python_post"        // Python 后处理
+	NodeConditionFilter NodeType = "condition_filter"   // 条件过滤
+	NodeCountStat       NodeType = "count_stat"         // 区域计数统计
+	NodeMetricAnomaly   NodeType = "metric_anomaly"     // 时序异常推理（服务器监控）
+	NodeLLMJudge        NodeType = "llm_judge"          // LLM 智能研判（服务器监控）
+	NodeListFilter      NodeType = "list_filter"        // 列表条件过滤（服务器监控）
+	NodeParamJudge      NodeType = "param_judge"        // 模型参数条件判断
+	NodeDurationWindow  NodeType = "duration_window"    // 持续窗口 / 防抖
+	NodeOpsWebhook      NodeType = "ops_webhook"        // 运维回调 / 处置触发
+	NodeTrendForecast   NodeType = "trend_forecast"     // 趋势预测（服务器监控）
+	NodeLogAnomaly      NodeType = "log_anomaly"        // 日志异常识别（服务器监控）
+	NodeMetricThreshold NodeType = "metric_threshold"   // 指标阈值判断（服务器监控）
+	NodeNoDataAlert     NodeType = "no_data_alert"      // 无数据告警（服务器监控）
+	NodeSilenceWindow   NodeType = "silence_window"     // 静默或维护窗口（服务器监控）
+	NodeSeverityMap     NodeType = "severity_map"       // 告警级别映射（服务器监控）
+	NodeAlertRecovery   NodeType = "alert_recovery"     // 告警恢复通知（服务器监控）
+	NodeTicketOutput    NodeType = "ticket_output"      // 工单输出（服务器监控）
+	NodeSlidingWindow   NodeType = "sliding_window_agg" // 滑动窗口聚合（服务器监控）
+	NodeMultiRule       NodeType = "multi_rule"         // 多规则判断 / 按规则分流
+	NodeVLLMJudge       NodeType = "vllm_judge"         // vLLM 模型研判
+	NodePromptCall      NodeType = "prompt_call"        // 选择模型/算法 + 提示词调用
 )
 
 // Point 归一化坐标，取值 0~1。
@@ -108,6 +112,19 @@ type Model struct {
 	Enabled           bool               `json:"enabled"`
 	CreatedAt         time.Time          `json:"created_at"`
 	UpdatedAt         time.Time          `json:"updated_at"`
+
+	// 接入方式：local 本地部署 / api API 请求。为空按 local 处理（兼容旧数据）。
+	AccessMode   string `json:"access_mode,omitempty"`
+	DeployTarget string `json:"deploy_target,omitempty"` // 本地部署目标：本机或指定服务器
+	LocalEndpoint string `json:"local_endpoint,omitempty"` // 本地服务地址（OpenAI 兼容 HTTP 或 gRPC）
+	LocalProtocol string `json:"local_protocol,omitempty"` // openai / grpc
+	APIBaseURL   string `json:"api_base_url,omitempty"`
+	APIProtocol  string `json:"api_protocol,omitempty"` // openai
+	APIModelName string `json:"api_model_name,omitempty"`
+	APIKey       string `json:"api_key,omitempty"` // 只写入，不回显
+	APIKeySet    bool   `json:"api_key_set"`
+	DeployStatus string `json:"deploy_status,omitempty"` // 运行时计算：running/stopped/not_deployed/connected/failed/not_connected
+	DeployError  string `json:"deploy_error,omitempty"`
 }
 
 // Algorithm 算法注册。绑定模型；换模型不重做 ROI。
@@ -126,20 +143,20 @@ type Algorithm struct {
 
 // Device 设备注册。
 type Device struct {
-	ID           string         `json:"id"`
-	Name         string         `json:"name"`
-	Type         DeviceType     `json:"type"`
-	StreamURL    string         `json:"stream_url,omitempty"`
-	AspectRatio  string         `json:"aspect_ratio,omitempty"` // "4:3" / "16:9" / "W:H"
-	DisplayMode  DisplayMode    `json:"display_mode,omitempty"`
-	FrameWidth   int            `json:"frame_width,omitempty"`
-	FrameHeight  int            `json:"frame_height,omitempty"`
-	LogSource    string         `json:"log_source,omitempty"`
-	MetricSource string         `json:"metric_source,omitempty"`
-	Meta         map[string]any `json:"meta,omitempty"`
-	Enabled      bool           `json:"enabled"`
-	CreatedAt    time.Time      `json:"created_at"`
-	UpdatedAt    time.Time      `json:"updated_at"`
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	Type         DeviceType      `json:"type"`
+	StreamURL    string          `json:"stream_url,omitempty"`
+	AspectRatio  string          `json:"aspect_ratio,omitempty"` // "4:3" / "16:9" / "W:H"
+	DisplayMode  DisplayMode     `json:"display_mode,omitempty"`
+	FrameWidth   int             `json:"frame_width,omitempty"`
+	FrameHeight  int             `json:"frame_height,omitempty"`
+	LogSource    string          `json:"log_source,omitempty"`
+	MetricSource string          `json:"metric_source,omitempty"`
+	Meta         map[string]any  `json:"meta,omitempty"`
+	Enabled      bool            `json:"enabled"`
+	CreatedAt    time.Time       `json:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at"`
 	Channels     []DeviceChannel `json:"channels,omitempty"`
 }
 
@@ -153,7 +170,6 @@ type DeviceChannel struct {
 	Enabled    bool           `json:"enabled"`
 	Params     map[string]any `json:"params,omitempty"`
 }
-
 
 // WorkflowNode 画布节点。参数随该 workflow 的该节点保存。
 type WorkflowNode struct {
@@ -326,7 +342,6 @@ type WorkflowVersion struct {
 	IsCurrent   bool          `json:"is_current,omitempty"`
 }
 
-
 // PushTarget 可被数据推送节点检索选择的推送地址。
 type PushTarget struct {
 	ID        string    `json:"id"`
@@ -337,7 +352,6 @@ type PushTarget struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
-
 
 // PrometheusConfig 平台级 Prometheus 连接，不按服务器设备重复填写。
 type PrometheusConfig struct {

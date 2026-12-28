@@ -15,6 +15,7 @@ import (
 
 	"workflow-monitor-platform/pkg/adapters/kimi"
 	"workflow-monitor-platform/pkg/evidence"
+	"workflow-monitor-platform/pkg/engine"
 	"workflow-monitor-platform/pkg/inference"
 	"workflow-monitor-platform/pkg/nodes/push"
 	"workflow-monitor-platform/services/workflow-runtime/internal/biz"
@@ -110,6 +111,7 @@ func main() {
 	adapters.FaultCorrelator = &kimi.FaultCorrelator{}
 	adapters.OnError = func(err error) { helper.Error(err) }
 
+	engine.SetModelResolver(biz.NewModelResolver(store))
 	uc := biz.NewRuntimeUsecase(store, state)
 	if err := uc.SetAdapters(adapters); err != nil {
 		helper.Fatalf("configure runtime adapters: %v", err)

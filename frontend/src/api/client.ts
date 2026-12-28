@@ -57,6 +57,10 @@ export const api = {
   updateModel: (id: string, body: any) => admin(`/api/v1/models/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteModel: (id: string) => admin(`/api/v1/models/${id}`, { method: 'DELETE' }),
   enableModel: (id: string, on: boolean) => admin(`/api/v1/models/${id}/${on ? 'enable' : 'disable'}`, { method: 'POST', body: '{}' }),
+  deployModel: (id: string) => admin<any>(`/api/v1/models/${id}/deploy`, { method: 'POST', body: '{}' }),
+  startModel: (id: string) => admin<any>(`/api/v1/models/${id}/start`, { method: 'POST', body: '{}' }),
+  stopModel: (id: string) => admin<any>(`/api/v1/models/${id}/stop`, { method: 'POST', body: '{}' }),
+  testModel: (id: string) => admin<any>(`/api/v1/models/${id}/test`, { method: 'POST', body: '{}' }),
 
   listAlgorithms: () => admin<any[]>('/api/v1/algorithms'),
   createAlgorithm: (body: any) => admin('/api/v1/algorithms', { method: 'POST', body: JSON.stringify(body) }),

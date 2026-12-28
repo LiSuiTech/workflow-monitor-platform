@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 
+	"strings"
+
 	"github.com/google/uuid"
 	"github.com/rulego/rulego"
 	"github.com/rulego/rulego/api/types"
@@ -101,7 +103,11 @@ func GraphToRuleChain(wf domain.Workflow) ([]byte, error) {
 	}
 	conns := make([]connDSL, 0, len(wf.Graph.Edges))
 	for _, e := range wf.Graph.Edges {
-		conns = append(conns, connDSL{FromId: e.Source, ToId: e.Target, Type: "Success"})
+		rel := "Success"
+		if h := strings.TrimSpace(e.SourceHandle); h != "" && h != "success" && h != "out" {
+			rel = h
+		}
+		conns = append(conns, connDSL{FromId: e.Source, ToId: e.Target, Type: rel})
 	}
 	dsl := map[string]any{
 		"ruleChain": map[string]any{
@@ -164,6 +170,14 @@ func mapNodeType(t domain.NodeType) string {
 		return "wm/alert_recovery"
 	case domain.NodeTicketOutput:
 		return "wm/ticket_output"
+	case domain.NodeSlidingWindow:
+		return "wm/sliding_window_agg"
+	case domain.NodeMultiRule:
+		return "wm/multi_rule"
+	case domain.NodeVLLMJudge:
+		return "wm/vllm_judge"
+	case domain.NodePromptCall:
+		return "wm/prompt_call"
 	default:
 		return "wm/passthrough"
 	}

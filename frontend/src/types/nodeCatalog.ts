@@ -229,8 +229,8 @@ export const VIDEO_CATALOG: CatalogItem[] = [
   {
     key: 'post_python',
     type: 'python_post',
-    title: 'Python 后处理组件',
-    desc: '可对编排视频图像和目标数据进行自定义过滤与规则后处理',
+    title: 'Python 方法执行',
+    desc: '执行 def main(inputs)：入参是上一模块的处理结果，返回同结构结果交给下一模块',
     tab: 'post',
     tabLabel: '后处理',
     group: '数据处理',
@@ -239,10 +239,21 @@ export const VIDEO_CATALOG: CatalogItem[] = [
       min_area: 0,
       min_count: 0,
       max_count: 0,
-      exec_mode: 'builtin_filter',
-      timeout_ms: 1000,
-      script: '# def post_process(detections, context):\n#     return [d for d in detections if d["confidence"] >= 0.5]',
+      exec_mode: 'script',
+      timeout_ms: 3000,
+      script: 'def main(inputs):\n    # inputs 是上一个模块的处理结果（检测列表、指标、日志、上游模型输出等）\n    # 返回同样结构的结果，交给下一个模块\n    return inputs\n',
     }),
+  },
+  {
+    key: 'post_prompt_call_video',
+    type: 'prompt_call',
+    title: '模型提示词调用',
+    desc: '选择模型库中的模型或算法并编写提示词，按模型接入方式（本地部署 / API 请求）真实调用',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '数据处理',
+    badge: { text: '模型节点', tone: 'blue' },
+    defaultParams: () => ({ target_kind: 'model', model_id: '', algorithm_id: '', prompt: '请根据上游结果判断是否需要告警，只返回 JSON：need_alert、severity、confidence、root_cause、suggestion。\n上游模型输出：{{model_output}}', timeout_sec: 15, fallback_mode: 'pass_through' }),
   },
   // 后处理 - 图像处理
   {
@@ -341,10 +352,33 @@ export const SERVER_CATALOG: CatalogItem[] = [
     defaultParams: () => ({ method: 'zscore', threshold: 2.5, window_size: 10, min_value: '', max_value: '' }),
   },
   {
+    key: 'infer_sliding_window',
+    type: 'sliding_window_agg',
+    title: '滑动窗口聚合',
+    desc: '按主机 / 服务 / 指标分组，在时间窗或样本窗内计算平均值、最大值、最小值、最新值、变化率和持续超标时长',
+    tab: 'infer',
+    tabLabel: '推理',
+    group: '推理组件',
+    serverOnly: true,
+    defaultParams: () => ({ group_by: 'host_metric', window_type: 'count', window_size: 10, window_sec: 300, value_field: 'value', exceed_operator: '>=', exceed_value: '' }),
+  },
+  {
+    key: 'infer_vllm_judge',
+    type: 'vllm_judge',
+    title: 'vLLM 模型研判',
+    desc: '从模型库选择 vLLM 模型，调用 OpenAI 兼容 /v1/chat/completions 研判滑动窗口聚合结果，输出 severity、need_alert、root_cause、confidence',
+    tab: 'infer',
+    tabLabel: '推理',
+    group: '推理组件',
+    badge: { text: 'vLLM', tone: 'purple' },
+    serverOnly: true,
+    defaultParams: () => ({ target_kind: 'model', model_id: '', model_name: '', prompt: '请结合滑动窗口聚合结果 {{window_aggregates}} 判断服务器状态，只返回 JSON：need_alert、severity、confidence、root_cause、suggestion。', timeout_sec: 15, fallback_mode: 'pass_through' }),
+  },
+  {
     key: 'infer_llm_judge',
     type: 'llm_judge',
-    title: 'LLM 智能研判',
-    desc: '把异常指标列表与关联日志交给大模型研判，输出是否告警、级别、置信度、根因与建议',
+    title: 'LLM 智能研判（手填接口）',
+    desc: '手填 OpenAI 兼容接口地址（可为 vLLM），把异常指标列表与关联日志交给大模型研判，输出是否告警、级别、置信度、根因与建议',
     tab: 'infer',
     tabLabel: '推理',
     group: '推理组件',
@@ -402,17 +436,48 @@ export const SERVER_CATALOG: CatalogItem[] = [
     defaultParams: () => ({ window_sec: 60, group_by: 'host', dedup: true }),
   },
   {
+    key: 'post_multi_rule',
+    type: 'multi_rule',
+    title: '多规则判断',
+    desc: '一个节点解析多条交叉规则（并且 / 或者，支持区间），每条规则一个出口，按命中的规则分流到不同业务流程',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '参数判断',
+    serverOnly: true,
+    defaultParams: () => ({
+      match_mode: 'highest',
+      rules: [
+        { id: 'urgent', name: '紧急处置', priority: 10, logic: 'AND', action: 'urgent', conditions: [{ field: 'memory_avg', operator: '>=', value: 90 }, { field: 'temperature_last', operator: '>=', value: 75 }] },
+        { id: 'mem_notify', name: '内存高通知', priority: 5, logic: 'AND', action: 'notify', conditions: [{ field: 'memory_avg', operator: '>=', value: 85 }, { field: 'memory_exceed_sec', operator: '>=', value: 180 }] },
+        { id: 'temp_ticket', name: '温度严重开工单', priority: 4, logic: 'AND', action: 'ticket', conditions: [{ field: 'temperature_last', operator: '>=', value: 80 }] },
+        { id: 'temp_recover', name: '温度恢复通知', priority: 3, logic: 'AND', action: 'recovery', conditions: [{ field: 'temperature_last', operator: '<', value: 60 }] },
+      ],
+    }),
+  },
+  {
+    key: 'post_prompt_call_server',
+    type: 'prompt_call',
+    title: '模型提示词调用',
+    desc: '选择模型库中的模型或算法并编写提示词，按模型接入方式（本地部署 / API 请求）真实调用',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '数据处理',
+    badge: { text: '模型节点', tone: 'blue' },
+    serverOnly: true,
+    defaultParams: () => ({ target_kind: 'model', model_id: '', algorithm_id: '', prompt: '请根据上游指标与模型输出判断是否需要告警，只返回 JSON：need_alert、severity、confidence、root_cause、suggestion。\n窗口聚合：{{window_aggregates}}', timeout_sec: 15, fallback_mode: 'pass_through' }),
+  },
+  {
     key: 'post_python_server',
     type: 'python_post',
-    title: 'Python 后处理组件',
-    desc: '用自定义 Python 脚本处理指标、日志与模型研判结果',
+    title: 'Python 方法执行',
+    desc: '执行 def main(inputs)：入参是上一模块的处理结果，返回同结构结果交给下一模块',
     tab: 'post',
     tabLabel: '后处理',
     group: '数据处理',
     defaultParams: () => ({
       exec_mode: 'script',
-      timeout_ms: 1000,
-      script: '# def post_process(metrics, context):\n#     return [m for m in metrics if m["value"] > 85]',
+      timeout_ms: 3000,
+      script: 'def main(inputs):\n    # inputs 是上一个模块的处理结果（检测列表、指标、日志、上游模型输出等）\n    # 返回同样结构的结果，交给下一个模块\n    return inputs\n',
     }),
   },
   {
@@ -588,7 +653,7 @@ export function nodeDisplayTitle(node: { type: string; name?: string; params?: R
   if (node.type === 'monitor_scope') return custom || '监控范围'
   if (node.type === 'roi_crop') return custom || '区域裁剪组件'
   if (node.type === 'vlm_verify') return custom || 'VLM 复判'
-  if (node.type === 'python_post') return custom || 'Python 后处理组件'
+  if (node.type === 'python_post') return custom && custom !== 'Python 后处理组件' ? custom : 'Python 方法执行'
   if (node.type === 'count_stat') return custom || '区域计数统计组件'
   if (node.type === 'condition_filter') {
     if (custom) return custom
@@ -604,7 +669,11 @@ export function nodeDisplayTitle(node: { type: string; name?: string; params?: R
     return custom && custom !== '数据推送' ? custom : '事件上报组件'
   }
   if (node.type === 'metric_anomaly') return custom || '时序异常推理'
-  if (node.type === 'llm_judge') return custom || 'LLM 智能研判'
+  if (node.type === 'llm_judge') return custom && custom !== 'LLM 智能研判' ? custom : 'LLM 智能研判（手填接口）'
+  if (node.type === 'vllm_judge') return 'vLLM 模型研判'
+  if (node.type === 'sliding_window_agg') return custom || '滑动窗口聚合'
+  if (node.type === 'multi_rule') return custom || '多规则判断'
+  if (node.type === 'prompt_call') return custom || '模型提示词调用'
   if (node.type === 'list_filter') return custom || '列表条件过滤'
   if (node.type === 'param_judge') return custom || '模型参数条件判断'
   if (node.type === 'duration_window') return custom || '持续窗口防抖'
@@ -656,7 +725,23 @@ export function nodeParamSummary(node: { type: string; params?: Record<string, a
     case 'count_stat':
       return '共 4 个可配置参数'
     case 'python_post':
-      return '共 5 个可配置参数'
+      return p.script && String(p.script).includes('def main') ? 'main(inputs)：上一模块结果 → 下一模块' : '内置过滤（未配置 main 方法）'
+    case 'sliding_window_agg': {
+      const win = p.window_type === 'time' ? `时间窗 ${p.window_sec || 300} 秒` : `样本窗 ${p.window_size || 10} 个`
+      return `${win} · 均值/最大/最小/最新/变化率/超标时长`
+    }
+    case 'vllm_judge': {
+      const name = p.model_name || p.algorithm_name
+      return name ? `vLLM · 模型：${name}` : 'vLLM · 未选择模型库模型'
+    }
+    case 'prompt_call': {
+      const name = p.target_kind === 'algorithm' ? p.algorithm_name : p.model_name
+      return name ? `${p.target_kind === 'algorithm' ? '算法' : '模型'}：${name} · 提示词调用` : '未选择模型 / 算法'
+    }
+    case 'multi_rule': {
+      const n = Array.isArray(p.rules) ? p.rules.length : 0
+      return `${n} 条规则 · ${p.match_mode === 'all' ? '所有命中分别分流' : '只走最高优先级'}`
+    }
     case 'data_push':
       return '共 11 个可配置参数'
     case 'annotated_stream':
@@ -692,6 +777,8 @@ export function nodeCategoryMeta(node: { type: string; params?: Record<string, a
     case 'alert_recovery':
     case 'ticket_output':
       return { cat: '输出', sub: '运维输出', tab: 'output' }
+    case 'sliding_window_agg':
+    case 'vllm_judge':
     case 'metric_anomaly':
     case 'llm_judge':
     case 'trend_forecast':
@@ -703,6 +790,8 @@ export function nodeCategoryMeta(node: { type: string; params?: Record<string, a
     case 'no_data_alert':
       return { cat: '后处理', sub: '列表判断', tab: 'post' }
     case 'param_judge':
+    case 'multi_rule':
+    case 'prompt_call':
     case 'silence_window':
     case 'severity_map':
       return { cat: '后处理', sub: '参数判断', tab: 'post' }

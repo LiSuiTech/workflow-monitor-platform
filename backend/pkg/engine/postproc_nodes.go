@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"regexp"
@@ -290,6 +291,11 @@ func (n *PythonPostNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
 	meta := ensureMeta(&p)
 	inCount := len(p.Detections)
 
+	if strings.TrimSpace(n.params.Script) != "" && (n.params.ExecMode == "script" || strings.Contains(n.params.Script, "def main")) {
+		n.runScript(ctx, msg, &p)
+		return
+	}
+
 	excl := map[string]bool{}
 	for _, l := range n.params.ExcludeLabels {
 		if s := strings.TrimSpace(l); s != "" {
@@ -328,6 +334,62 @@ func (n *PythonPostNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
 	ctx.TellSuccess(msg)
 }
 func (n *PythonPostNode) Destroy() {}
+
+// runScript 把上一模块的处理结果整体作为 inputs 传给 def main(inputs)，返回结果作为本节点输出。
+func (n *PythonPostNode) runScript(ctx types.RuleContext, msg types.RuleMsg, p *FramePayload) {
+	meta := ensureMeta(p)
+	raw, _ := json.Marshal(p)
+	var inputs map[string]any
+	_ = json.Unmarshal(raw, &inputs)
+	out, err := runPythonMain(n.params.Script, inputs, n.params.TimeoutMs)
+	meta = ensureMeta(p)
+	if err != nil {
+		meta["python_exec_status"] = "failed"
+		meta["python_exec_error"] = err.Error()
+		meta["python_post_mode"] = "script"
+		appendPath(p, "wm/python_post")
+		encodePayload(&msg, *p)
+		ctx.TellFailure(msg, fmt.Errorf("Python 方法执行失败：%s", err.Error()))
+		return
+	}
+	// 出参必须保持上游结构：上游已有的顶层字段不能被悄悄丢掉。
+	missing := []string{}
+	for _, k := range []string{"detections", "metadata"} {
+		if _, had := inputs[k]; had {
+			if _, has := out[k]; !has {
+				missing = append(missing, k)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		meta["python_exec_status"] = "failed"
+		meta["python_exec_error"] = "返回结果缺少上游字段：" + strings.Join(missing, "、")
+		appendPath(p, "wm/python_post")
+		encodePayload(&msg, *p)
+		ctx.TellFailure(msg, fmt.Errorf("Python 方法返回结构不合法，缺少上游字段：%s", strings.Join(missing, "、")))
+		return
+	}
+	ob, _ := json.Marshal(out)
+	var np FramePayload
+	if derr := json.Unmarshal(ob, &np); derr != nil {
+		meta["python_exec_status"] = "failed"
+		meta["python_exec_error"] = "返回结果无法还原为上游结构：" + derr.Error()
+		appendPath(p, "wm/python_post")
+		encodePayload(&msg, *p)
+		ctx.TellFailure(msg, derr)
+		return
+	}
+	np.InstanceID = p.InstanceID
+	np.ExecPath = p.ExecPath
+	nm := ensureMeta(&np)
+	nm["python_exec_status"] = "success"
+	nm["python_post_mode"] = "script"
+	delete(nm, "python_exec_error")
+	appendPath(&np, "wm/python_post")
+	encodePayload(&msg, np)
+	msg.Metadata.PutValue("wm_last_node", "wm/python_post")
+	ctx.TellSuccess(msg)
+}
 
 // --- 4. ConditionFilterNode (wm/condition_filter) ---
 // 支持 filter_kind: category | duration | overlap | text

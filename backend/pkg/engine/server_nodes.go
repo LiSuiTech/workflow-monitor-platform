@@ -442,6 +442,7 @@ func ClearServerNodeState(instanceID string) {
 		return true
 	})
 	ClearServerExtState(instanceID)
+	clearSlidingState(instanceID)
 	correlateStore.Range(func(k, _ any) bool {
 		if ks, ok := k.(string); ok && strings.HasPrefix(ks, instanceID+"|") {
 			correlateStore.Delete(k)

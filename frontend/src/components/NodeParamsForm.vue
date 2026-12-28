@@ -490,32 +490,133 @@
     </template>
 
     <template v-else-if="type === 'python_post'">
-      <label>排除类别（逗号分隔）
-        <input :value="csvOf(local.exclude_labels)" @change="local.exclude_labels = parseCsv(($event.target as HTMLInputElement).value)" placeholder="noise, shadow" />
-      </label>
-      <div class="two-col">
-        <label>最小框面积占比 <input type="number" step="0.005" min="0" max="1" v-model.number="local.min_area" /></label>
-        <label>最少目标数 <input type="number" min="0" v-model.number="local.min_count" /></label>
+      <div class="scope-note">
+        <p><strong>Python 方法执行</strong>：入参是<strong>上一个模块的处理结果</strong>，出参也是同样的数据结构，返回后作为本节点输出交给下一个模块（类似 Dify 代码节点）。</p>
+        <p>请定义 <code>def main(inputs)</code>。<code>inputs</code> 是上一节点输出的完整结果（检测列表 detections、metadata 中的指标 metrics、日志 logs、上游模型输出 model_output 等），必须返回同样结构的 dict。脚本异常、超时、返回结构不合法或丢失上游字段时，节点会明确报错，不会当作成功。</p>
       </div>
-      <label>自定义 Python 后处理脚本
-        <textarea v-model="local.script" rows="5" class="code-textarea" placeholder="# def post_process(detections, context): ..."></textarea>
+      <label>执行方式
+        <select v-model="local.exec_mode">
+          <option value="script">执行 Python 方法 main(inputs)</option>
+          <option value="builtin_filter">内置过滤（不执行脚本）</option>
+        </select>
       </label>
-      <div class="adv-section">
-        <button type="button" class="adv-toggle" @click="advancedOpen = !advancedOpen">
-          <span>高级配置</span>
-          <span class="adv-chevron" :class="{ open: advancedOpen }">‹</span>
-        </button>
-        <div v-if="advancedOpen" class="adv-body">
-          <label>最多保留目标数（0不限）<input type="number" min="0" v-model.number="local.max_count" /></label>
-          <label>执行模式
-            <select v-model="local.exec_mode">
-              <option value="builtin_filter">内置安全规则过滤</option>
-              <option value="script_annotated">规则过滤 + 脚本元信息标记</option>
-            </select>
-          </label>
-          <label>超时时间（毫秒）<input type="number" min="100" step="100" v-model.number="local.timeout_ms" /></label>
+      <label>Python 方法
+        <textarea v-model="local.script" rows="10" class="code-textarea" spellcheck="false"></textarea>
+      </label>
+      <button class="btn secondary" type="button" @click="local.script = pythonTemplate">填入方法模板</button>
+      <label>超时时间（毫秒，最大 30000）<input type="number" min="100" max="30000" step="100" v-model.number="local.timeout_ms" /></label>
+      <template v-if="local.exec_mode === 'builtin_filter'">
+        <label>排除类别（逗号分隔）
+          <input :value="csvOf(local.exclude_labels)" @change="local.exclude_labels = parseCsv(($event.target as HTMLInputElement).value)" placeholder="noise, shadow" />
+        </label>
+        <div class="two-col">
+          <label>最小框面积占比 <input type="number" step="0.005" min="0" max="1" v-model.number="local.min_area" /></label>
+          <label>最少目标数 <input type="number" min="0" v-model.number="local.min_count" /></label>
         </div>
+      </template>
+    </template>
+
+    <template v-else-if="type === 'sliding_window_agg'">
+      <div class="scope-note"><p><strong>滑动窗口聚合</strong>：按分组在窗口内计算 avg、max、min、last、变化率（%）和持续超标时长（秒），写入 <code>指标名_avg</code>、<code>memory_avg</code>、<code>temperature_last</code> 等字段，供 vLLM 研判和多规则判断引用。</p></div>
+      <label>分组方式
+        <select v-model="local.group_by">
+          <option value="host_metric">主机 + 指标</option>
+          <option value="host">主机 host</option>
+          <option value="service">服务 service</option>
+          <option value="metric">指标 metric</option>
+        </select>
+      </label>
+      <label>窗口类型
+        <select v-model="local.window_type">
+          <option value="count">按样本数</option>
+          <option value="time">按时间</option>
+        </select>
+      </label>
+      <label v-if="local.window_type !== 'time'">窗口样本数 <input type="number" min="1" v-model.number="local.window_size" /></label>
+      <label v-else>窗口时长（秒） <input type="number" min="1" v-model.number="local.window_sec" /></label>
+      <label>取值字段 <input v-model="local.value_field" placeholder="value" /></label>
+      <div class="two-col">
+        <label>超标判断
+          <select v-model="local.exceed_operator">
+            <option value="">不计算</option>
+            <option v-for="op in ['>', '>=', '<', '<=']" :key="op" :value="op">{{ op }}</option>
+          </select>
+        </label>
+        <label>超标阈值 <input type="number" step="any" v-model.number="local.exceed_value" /></label>
       </div>
+    </template>
+
+    <template v-else-if="type === 'vllm_judge' || type === 'prompt_call'">
+      <div class="scope-note">
+        <p v-if="type === 'vllm_judge'"><strong>vLLM 模型研判</strong>：从模型库选择模型，按该模型的接入方式调用 vLLM 的 OpenAI 兼容 <code>/v1/chat/completions</code>：本地部署的模型走本地服务，API 请求的模型走配置的 API。输入包含滑动窗口聚合结果，输出 severity、need_alert、root_cause、confidence 等给多规则判断使用。</p>
+        <p v-else><strong>模型提示词调用</strong>：选择模型库中的模型或算法，编写提示词后真实调用。本地部署的模型走本地服务，API 请求的模型走配置的 API。提示词可用 <code>{{字段名}}</code> 引用上游字段，例如 <code>{{memory_avg}}</code>、<code>{{window_aggregates}}</code>。</p>
+        <p>模型未接入、未部署或调用失败时，运行结果会标记为未接入或调用失败，不会当作模型判断成功。</p>
+      </div>
+      <label>调用对象
+        <select v-model="local.target_kind">
+          <option value="model">模型库模型</option>
+          <option value="algorithm">算法（使用其绑定的模型）</option>
+        </select>
+      </label>
+      <label v-if="local.target_kind !== 'algorithm'">模型
+        <select v-model="local.model_id" @change="onPickModel">
+          <option value="">请选择模型</option>
+          <option v-for="m in modelLibrary" :key="m.id" :value="m.id">{{ m.name }}（{{ m.access_mode === 'api' ? 'API 请求' : '本地部署' }}{{ m.deploy_status ? ' · ' + accessStatusText(m.deploy_status) : '' }}）</option>
+        </select>
+      </label>
+      <label v-else>算法
+        <select v-model="local.algorithm_id" @change="onPickAlgorithm">
+          <option value="">请选择算法</option>
+          <option v-for="a in algorithms" :key="a.id" :value="a.id">{{ a.name }}</option>
+        </select>
+      </label>
+      <p v-if="selectedAccessModel" class="muted">接入方式：{{ selectedAccessModel.access_mode === 'api' ? 'API 请求' : '本地部署' }} · 当前状态：{{ accessStatusText(selectedAccessModel.deploy_status) }}</p>
+      <p v-if="modelLoadError" class="banner error">模型库读取失败：{{ modelLoadError }}</p>
+      <label>提示词
+        <textarea v-model="local.prompt" rows="6" class="prompt-textarea"></textarea>
+      </label>
+      <label>超时(秒) <input type="number" min="1" v-model.number="local.timeout_sec" /></label>
+      <label>未接入或调用失败时
+        <select v-model="local.fallback_mode">
+          <option value="pass_through">继续下游，但标记失败（pass_through）</option>
+          <option value="block">阻断下游（block）</option>
+        </select>
+      </label>
+    </template>
+
+    <template v-else-if="type === 'multi_rule'">
+      <div class="scope-note"><p><strong>多规则判断</strong>：一个节点解析多条规则，每条规则可交叉多个条件。节点右侧每条规则有一个出口，再加一个「默认」出口；数据只流向命中规则对应的出口，都不命中时走默认出口。</p></div>
+      <label>命中方式
+        <select v-model="local.match_mode">
+          <option value="highest">只走优先级最高的一条命中规则</option>
+          <option value="all">所有命中规则分别走各自出口</option>
+        </select>
+      </label>
+      <div v-for="(rule, idx) in judgeRules" :key="idx" class="multi-rule-card">
+        <div class="multi-rule-head">
+          <input v-model="rule.name" placeholder="规则名称" />
+          <label>优先级 <input type="number" v-model.number="rule.priority" style="width:64px" /></label>
+          <select v-model="rule.logic">
+            <option value="AND">全部满足（并且）</option>
+            <option value="OR">任一满足（或者）</option>
+          </select>
+          <button class="btn secondary" type="button" @click="removeRule(idx)">删除规则</button>
+        </div>
+        <div v-for="(c, ci) in rule.conditions" :key="ci" class="rule-row">
+          <select v-model="c.field" class="rule-field">
+            <option v-for="f in multiRuleFieldOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
+          </select>
+          <select v-model="c.operator">
+            <option v-for="op in ['>', '>=', '<', '<=', '==', '!=', 'between']" :key="op" :value="op">{{ op === 'between' ? '区间' : op }}</option>
+          </select>
+          <input v-model="c.value" :placeholder="c.operator === 'between' ? '下限' : '比较值'" />
+          <input v-if="c.operator === 'between'" v-model="c.value_to" placeholder="上限" />
+          <button class="btn secondary" type="button" @click="rule.conditions.splice(ci, 1)">删除</button>
+        </div>
+        <button class="btn secondary" type="button" @click="rule.conditions.push({ field: 'memory_avg', operator: '>=', value: 85 })">+ 添加条件</button>
+        <p class="muted">出口：rule_{{ rule.id }}</p>
+      </div>
+      <button class="btn secondary" type="button" @click="addMultiRule">+ 添加规则</button>
     </template>
 
     <template v-else-if="type === 'monitor_scope'">
@@ -963,6 +1064,52 @@ function addRule() {
 function removeRule(idx: number) {
   if (Array.isArray(local.rules)) local.rules.splice(idx, 1)
 }
+const pythonTemplate = "def main(inputs):\n    # inputs 是上一个模块的处理结果（检测列表、指标、日志、上游模型输出等）\n    # 返回同样结构的结果，交给下一个模块\n    return inputs\n"
+const multiRuleFieldOptions = [
+  { value: 'memory_avg', label: 'memory_avg 内存窗口均值' },
+  { value: 'memory_last', label: 'memory_last 内存最新值' },
+  { value: 'memory_max', label: 'memory_max 内存最大值' },
+  { value: 'memory_exceed_sec', label: 'memory_exceed_sec 内存持续超标秒数' },
+  { value: 'temperature_last', label: 'temperature_last 温度最新值' },
+  { value: 'temperature_avg', label: 'temperature_avg 温度窗口均值' },
+  { value: 'temperature_max', label: 'temperature_max 温度最大值' },
+  { value: 'cpu_avg', label: 'cpu_avg CPU 窗口均值' },
+  { value: 'disk_avg', label: 'disk_avg 磁盘窗口均值' },
+  { value: 'agg_avg', label: 'agg_avg 首个分组均值' },
+  { value: 'agg_change_rate', label: 'agg_change_rate 变化率(%)' },
+  { value: 'severity', label: 'severity 模型严重级别' },
+  { value: 'need_alert', label: 'need_alert 模型是否告警' },
+  { value: 'confidence', label: 'confidence 模型置信度' },
+  { value: 'is_anomaly', label: 'is_anomaly 是否异常' },
+  { value: 'anomaly_score', label: 'anomaly_score 异常分' },
+]
+function addMultiRule() {
+  if (!Array.isArray(local.rules)) local.rules = []
+  const id = 'r' + Date.now().toString(36)
+  local.rules.push({ id, name: '规则 ' + (local.rules.length + 1), priority: 1, logic: 'AND', conditions: [{ field: 'memory_avg', operator: '>=', value: 85 }] })
+}
+function accessStatusText(s: string) {
+  const map: Record<string, string> = { running: '运行中', stopped: '已停止', not_deployed: '未部署', connected: '已连通', failed: '失败', not_connected: '未接入', untested: '未测试' }
+  return map[s] || s || '未知'
+}
+function onPickModel() {
+  const m = modelLibrary.value.find((x: any) => x.id === local.model_id)
+  local.model_name = m ? m.name : ''
+}
+function onPickAlgorithm() {
+  const a = algorithms.value.find((x: any) => x.id === local.algorithm_id)
+  local.algorithm_name = a ? a.name : ''
+  const m = a ? modelLibrary.value.find((x: any) => x.id === a.model_id) : null
+  local.model_name = m ? m.name : ''
+}
+const selectedAccessModel = computed(() => {
+  if (props.type !== 'vllm_judge' && props.type !== 'prompt_call') return null
+  if (local.target_kind === 'algorithm') {
+    const a = algorithms.value.find((x: any) => x.id === local.algorithm_id)
+    return a ? modelLibrary.value.find((x: any) => x.id === a.model_id) || null : null
+  }
+  return modelLibrary.value.find((x: any) => x.id === local.model_id) || null
+})
 const emit = defineEmits<{ 'update:modelValue': [Record<string, any>]; apply: []; commit: [] }>()
 
 const local = reactive<Record<string, any>>({})
@@ -1535,7 +1682,7 @@ const boundModelLabel = computed(() => {
   return m ? '：' + m.name + ' · 版本 ' + (m.version || '-') : ''
 })
 async function loadModelLibrary() {
-  if (props.type !== 'label_detect') return
+  if (props.type !== 'label_detect' && props.type !== 'vllm_judge' && props.type !== 'prompt_call') return
   modelLoadError.value = ''
   try { modelLibrary.value = (await api.listModels()) || [] } catch (e: any) { modelLibrary.value = []; modelLoadError.value = e.message || String(e) }
 }
@@ -1647,4 +1794,7 @@ function onRawChange(text: string) {
 .silence-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0; }
 .threshold-rule-row input, .threshold-rule-row select, .silence-row input { min-width: 0; width: 100%; box-sizing: border-box; }
 .rule-row select, .rule-row input { min-width: 0; width: 100%; box-sizing: border-box; }
+.multi-rule-card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; margin: 8px 0; background: #f8fafc; }
+.multi-rule-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.multi-rule-head input { min-width: 120px; }
 </style>

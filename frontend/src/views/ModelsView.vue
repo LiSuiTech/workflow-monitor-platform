@@ -16,17 +16,28 @@
       <div v-if="loadError" class="banner error">{{ loadError }}</div>
       <div v-else-if="!filtered.length" class="empty-state">暂无模型。点击「新增模型」登记。</div>
       <table v-else>
-        <thead><tr><th>名称</th><th>版本</th><th>框架</th><th>标签映射</th><th>默认阈值</th><th>启用</th><th>操作</th></tr></thead>
+        <thead><tr><th>名称</th><th>版本</th><th>框架</th><th>接入方式</th><th>部署/连接状态</th><th>标签映射</th><th>默认阈值</th><th>启用</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="m in paged" :key="m.id">
             <td>{{ m.name }}</td>
             <td>{{ m.version }}</td>
             <td>{{ m.framework }}</td>
+            <td><span class="tag" :class="m.access_mode === 'api' ? 'api' : 'local'">{{ m.access_mode === 'api' ? 'API 请求' : '本地部署' }}</span></td>
+            <td>
+              <span class="tag" :class="statusClass(m.deploy_status)">{{ statusText(m.deploy_status, m.access_mode) }}</span>
+              <div v-if="m.deploy_error" class="muted status-err">{{ m.deploy_error }}</div>
+            </td>
             <td>{{ formatMap(m.label_mapping) }}</td>
             <td>{{ formatMap(m.default_thresholds) }}</td>
             <td><span class="tag" :class="m.enabled?'ok':''">{{ m.enabled ? '是' : '否' }}</span></td>
             <td class="row">
               <button class="btn secondary" @click="openEdit(m)">编辑</button>
+              <template v-if="m.access_mode !== 'api'">
+                <button class="btn ghost" @click="deploy(m, 'deploy')">部署</button>
+                <button class="btn ghost" @click="deploy(m, 'start')">启动</button>
+                <button class="btn ghost" @click="deploy(m, 'stop')">停止</button>
+              </template>
+              <button class="btn ghost" @click="test(m)">测试请求</button>
               <button class="btn ghost" @click="toggle(m)">{{ m.enabled ? '停用' : '启用' }}</button>
               <button class="btn danger" @click="remove(m)">删除</button>
             </td>
@@ -52,6 +63,34 @@
           </select>
         </label>
         <label>模型地址<input v-model="form.uri" placeholder="file:// 或 http(s)://" /></label>
+        <label class="full">接入方式
+          <span class="access-switch">
+            <label><input type="radio" value="local" v-model="form.access_mode" /> 本地部署</label>
+            <label><input type="radio" value="api" v-model="form.access_mode" /> API 请求</label>
+          </span>
+        </label>
+        <template v-if="form.access_mode !== 'api'">
+          <label>部署目标<input v-model="form.deploy_target" placeholder="本机 或 指定服务器名称/地址" /></label>
+          <label>本地服务协议
+            <select v-model="form.local_protocol">
+              <option value="">自动</option>
+              <option value="grpc">gRPC（如 YOLO 推理服务）</option>
+              <option value="openai">OpenAI 兼容（vLLM）</option>
+            </select>
+          </label>
+          <label class="full">本地服务地址<input v-model="form.local_endpoint" placeholder="例如 host.docker.internal:50051 或 http://host.docker.internal:8000" /></label>
+          <p class="muted full">模型文件或权重路径填写在上方「模型地址」。部署 / 启动会登记部署并探测本地服务；已有的 YOLO11n 本地实测服务只做关联，不会被停止。</p>
+        </template>
+        <template v-else>
+          <label>API 协议
+            <select v-model="form.api_protocol">
+              <option value="openai">OpenAI 兼容（vLLM /v1/chat/completions）</option>
+            </select>
+          </label>
+          <label>API 模型名<input v-model="form.api_model_name" placeholder="vLLM served model name" /></label>
+          <label class="full">API 地址<input v-model="form.api_base_url" placeholder="例如 http://host.docker.internal:8000" /></label>
+          <label class="full">API 密钥（可选，保存后不回显）<input type="password" v-model="form.api_key" autocomplete="new-password" :placeholder="editingKeySet ? '已保存密钥，留空表示不修改' : '可留空'" /></label>
+        </template>
         <label class="full">标签映射（person:人, car:车）<input v-model="mappingText" /></label>
         <label class="full">默认阈值（人:0.5, 车:0.4）<input v-model="thresholdText" /></label>
         <label class="full">说明<input v-model="form.description" /></label>
@@ -78,7 +117,33 @@ const formError = ref('')
 const banner = ref<{ type: string; text: string } | null>(null)
 const mappingText = ref('person:人')
 const thresholdText = ref('人:0.5')
-const form = reactive({ name: '', version: '1', framework: 'onnx', uri: '', description: '' })
+const form = reactive({ name: '', version: '1', framework: 'onnx', uri: '', description: '', access_mode: 'local', deploy_target: '', local_endpoint: '', local_protocol: '', api_base_url: '', api_protocol: 'openai', api_model_name: '', api_key: '' })
+const editingKeySet = ref(false)
+function statusText(s: string, mode: string) {
+  const map: Record<string, string> = { running: '运行中', stopped: '已停止', not_deployed: '未部署', connected: '已连通', failed: mode === 'api' ? '连接失败' : '部署失败', not_connected: '未接入', untested: '未测试' }
+  return map[s] || (mode === 'api' ? '未测试' : '未部署')
+}
+function statusClass(s: string) {
+  return s === 'running' || s === 'connected' ? 'ok' : (s === 'failed' ? 'bad' : '')
+}
+async function deploy(m: any, action: 'deploy' | 'start' | 'stop') {
+  try {
+    const fn = action === 'deploy' ? api.deployModel : action === 'start' ? api.startModel : api.stopModel
+    const out = await fn(m.id)
+    const label = action === 'deploy' ? '部署' : action === 'start' ? '启动' : '停止'
+    if (out?.deploy_status === 'failed' || out?.deploy_status === 'not_deployed') show('error', `${label}未成功：${out.deploy_error || statusText(out.deploy_status, m.access_mode)}`)
+    else show('ok', `${label}完成：${statusText(out?.deploy_status, m.access_mode)}`)
+    await load()
+  } catch (e: any) { show('error', e.message || String(e)) }
+}
+async function test(m: any) {
+  try {
+    const r = await api.testModel(m.id)
+    const text = `「${m.name}」测试${r.ok ? '成功' : '失败'}：状态 ${statusText(r.status, m.access_mode)}，HTTP ${r.http_status || '-'}，耗时 ${r.elapsed_ms} ms${r.error ? '，错误：' + r.error : ''}${r.detail ? '，' + r.detail : ''}`
+    show(r.ok ? 'ok' : 'error', text)
+    await load()
+  } catch (e: any) { show('error', e.message || String(e)) }
+}
 
 const filtered = computed(() => {
   const s = q.value.trim().toLowerCase()
@@ -125,6 +190,15 @@ function resetForm() {
   form.framework = 'onnx'
   form.uri = ''
   form.description = ''
+  form.access_mode = 'local'
+  form.deploy_target = ''
+  form.local_endpoint = ''
+  form.local_protocol = ''
+  form.api_base_url = ''
+  form.api_protocol = 'openai'
+  form.api_model_name = ''
+  form.api_key = ''
+  editingKeySet.value = false
   mappingText.value = 'person:人'
   thresholdText.value = '人:0.5'
   formError.value = ''
@@ -141,6 +215,15 @@ function openEdit(m: any) {
   form.framework = m.framework || 'onnx'
   form.uri = m.uri || ''
   form.description = m.description || ''
+  form.access_mode = m.access_mode === 'api' ? 'api' : 'local'
+  form.deploy_target = m.deploy_target || ''
+  form.local_endpoint = m.local_endpoint || ''
+  form.local_protocol = m.local_protocol || ''
+  form.api_base_url = m.api_base_url || ''
+  form.api_protocol = m.api_protocol || 'openai'
+  form.api_model_name = m.api_model_name || ''
+  form.api_key = ''
+  editingKeySet.value = !!m.api_key_set
   mappingText.value = formatMap(m.label_mapping).replace(/^-\s*$/, '') === '-' ? '' : Object.entries(m.label_mapping || {}).map(([k, v]) => `${k}:${v}`).join(', ')
   thresholdText.value = Object.entries(m.default_thresholds || {}).map(([k, v]) => `${k}:${v}`).join(', ')
   formError.value = ''
@@ -163,6 +246,14 @@ async function save() {
       framework: form.framework,
       uri: form.uri,
       description: form.description,
+      access_mode: form.access_mode,
+      deploy_target: form.deploy_target,
+      local_endpoint: form.local_endpoint,
+      local_protocol: form.local_protocol,
+      api_base_url: form.api_base_url,
+      api_protocol: form.api_protocol,
+      api_model_name: form.api_model_name,
+      api_key: form.api_key,
       label_mapping: parsePairs(mappingText.value),
       default_thresholds: parseThresholds(thresholdText.value),
     }
@@ -194,3 +285,13 @@ async function remove(m: any) {
 }
 onMounted(load)
 </script>
+
+<style scoped>
+.access-switch { display: flex; gap: 16px; }
+.tag.api { background: #ede9fe; color: #6d28d9; }
+.tag.local { background: #e0f2fe; color: #0369a1; }
+.tag.bad { background: #fee2e2; color: #b91c1c; }
+.status-err { font-size: 12px; max-width: 220px; }
+td .row, td.row { flex-wrap: wrap; }
+</style>
+

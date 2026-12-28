@@ -158,6 +158,20 @@ func (s *LocalStore) SaveModel(_ context.Context, m *domain.Model) error {
         s.data.Models = append(s.data.Models, *m)
         return s.persist()
 }
+func (s *LocalStore) SetModelDeployStatus(_ context.Context, id, status, errMsg string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reload()
+	for i := range s.data.Models {
+		if s.data.Models[i].ID == id {
+			s.data.Models[i].DeployStatus = status
+			s.data.Models[i].DeployError = errMsg
+			return s.persist()
+		}
+	}
+	return fmt.Errorf("model %s not found", id)
+}
+
 func (s *LocalStore) DeleteModel(_ context.Context, id string) error {
         s.mu.Lock(); defer s.mu.Unlock()
         s.reload()

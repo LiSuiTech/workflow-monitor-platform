@@ -148,7 +148,7 @@
             :key="node.id"
             class="wf-node"
             :class="{ selected: selectedNodeId === node.id }"
-            :style="{ left: node.position.x + 'px', top: node.position.y + 'px' }"
+            :style="{ left: node.position.x + 'px', top: node.position.y + 'px', minHeight: node.type === 'multi_rule' ? nodeHeight(node) + 'px' : undefined }"
             @pointerdown.stop="onNodeDown($event, node)"
             @pointerup="onNodeUp($event, node)"
           >
@@ -183,9 +183,22 @@
               </span>
             </div>
 
+            <!-- 多规则判断：每条规则一个出口 + 默认出口 -->
+            <div v-if="node.type === 'multi_rule'" class="wf-rule-outs">
+              <div v-for="(o, oi) in ruleOutlets(node)" :key="o.handle" class="wf-rule-out" :style="{ top: ruleOutletY(node, oi) + 'px' }">
+                <span class="wf-rule-out-label">{{ o.label }}</span>
+                <div
+                  class="wf-port right rule"
+                  :class="o.handle === 'default' ? 'gray' : 'green'"
+                  :title="'从「' + o.label + '」出口拖拽连线到下游节点'"
+                  @pointerdown.stop="startConnect($event, node, o.handle)"
+                ></div>
+              </div>
+            </div>
+
             <!-- 右侧输出端口 + 快捷串联 + -->
             <div
-              v-if="portColors(node.type).out"
+              v-if="portColors(node.type).out && node.type !== 'multi_rule'"
               class="wf-port right"
               :class="portColors(node.type).out"
               title="拖拽连线到下游节点"
@@ -235,7 +248,7 @@
       </aside>
 
       <!-- 右侧浮动「节点配置抽屉」 -->
-      <aside v-else-if="selectedNode" class="wf-right-drawer config" :class="{ wide: selectedNode.type === 'param_judge' || selectedNode.type === 'metric_threshold' || selectedNode.type === 'severity_map' || selectedNode.type === 'silence_window' }" @pointerdown.stop>
+      <aside v-else-if="selectedNode" class="wf-right-drawer config" :class="{ wide: selectedNode.type === 'param_judge' || selectedNode.type === 'multi_rule' || selectedNode.type === 'python_post' || selectedNode.type === 'vllm_judge' || selectedNode.type === 'prompt_call' || selectedNode.type === 'metric_threshold' || selectedNode.type === 'severity_map' || selectedNode.type === 'silence_window' }" @pointerdown.stop>
         <div class="wf-drawer-head">
           <span class="wf-drawer-title">{{ displayTitle(selectedNode) }}</span>
           <button class="wf-icon-btn sm" type="button" @click="selectedNodeId = null">×</button>
@@ -515,13 +528,38 @@ const filteredPickerItems = computed(() => {
 // 节点拖拽与连线
 let draggingNode: WorkflowNode | null = null
 let dragOrigin = { mx: 0, my: 0, nx: 0, ny: 0 }
+
+function ruleOutlets(node: WorkflowNode): { handle: string; label: string }[] {
+  const rules = Array.isArray(node.params?.rules) ? node.params.rules : []
+  const outs = rules.map((r: any, i: number) => {
+    const id = String(r.id || `r${i + 1}`).replace(/[^A-Za-z0-9_]/g, '_')
+    return { handle: 'rule_' + id, label: `${r.name || '规则 ' + (i + 1)}（P${r.priority ?? 0}）` }
+  })
+  outs.push({ handle: 'default', label: '默认（都不命中）' })
+  return outs
+}
+function nodeHeight(node: WorkflowNode): number {
+  if (node.type !== 'multi_rule') return NODE_H
+  return Math.max(NODE_H, 122 + ruleOutlets(node).length * 24 + 8)
+}
+function ruleOutletY(_node: WorkflowNode, idx: number): number {
+  return 119 + idx * 24
+}
+function sourcePortY(node: WorkflowNode, handle?: string): number {
+  if (node.type === 'multi_rule' && handle) {
+    const idx = ruleOutlets(node).findIndex((o) => o.handle === handle)
+    if (idx >= 0) return ruleOutletY(node, idx) + 6
+  }
+  return NODE_H / 2
+}
+const connectingHandle = ref<string>('')
 const connectingFrom = ref<WorkflowNode | null>(null)
 const connectMouse = reactive({ x: 0, y: 0 })
 
 const connectingWirePath = computed(() => {
   if (!connectingFrom.value) return ''
   const sx = connectingFrom.value.position.x + NODE_W
-  const sy = connectingFrom.value.position.y + NODE_H / 2
+  const sy = connectingFrom.value.position.y + sourcePortY(connectingFrom.value, connectingHandle.value)
   const tx = connectMouse.x
   const ty = connectMouse.y
   const dx = Math.max(50, Math.abs(tx - sx) * 0.45)
@@ -540,7 +578,7 @@ function edgePath(edge: WorkflowEdge): string {
   const dst = wf.value.graph.nodes.find((n) => n.id === edge.target)
   if (!src || !dst) return ''
   const sx = src.position.x + NODE_W
-  const sy = src.position.y + NODE_H / 2
+  const sy = src.position.y + sourcePortY(src, edge.source_handle)
   const tx = dst.position.x
   const ty = dst.position.y + (dst.type === 'label_detect' ? NODE_H * 0.42 : NODE_H / 2)
   const dx = Math.max(60, Math.abs(tx - sx) * 0.48)
@@ -607,14 +645,15 @@ function onNodeDown(ev: PointerEvent, node: WorkflowNode) {
 
 function onNodeUp(_ev: PointerEvent, target: WorkflowNode) {
   if (connectingFrom.value && connectingFrom.value.id !== target.id) {
-    tryConnect(connectingFrom.value, target)
+    tryConnect(connectingFrom.value, target, connectingHandle.value)
   }
   connectingFrom.value = null
   draggingNode = null
 }
 
-function startConnect(ev: PointerEvent, node: WorkflowNode) {
+function startConnect(ev: PointerEvent, node: WorkflowNode, handle = '') {
   connectingFrom.value = node
+  connectingHandle.value = handle
   const pt = screenToCanvas(ev.clientX, ev.clientY)
   connectMouse.x = pt.x
   connectMouse.y = pt.y
@@ -631,19 +670,21 @@ function hasAlgoUpstream(nodeId: string, seen = new Set<string>()): boolean {
   return false
 }
 
-function tryConnect(src: WorkflowNode, dst: WorkflowNode) {
+function tryConnect(src: WorkflowNode, dst: WorkflowNode, handle = '') {
   if (isInputNodeType(dst.type)) { showToast('不能连线指向输入源', 'err'); return }
   if (isTerminalNodeType(src.type)) { showToast('输出节点不能再连接下游', 'err'); return }
-  if (wf.value.graph.edges.some((e) => e.source === src.id && e.target === dst.id)) return
+  if (wf.value.graph.edges.some((e) => e.source === src.id && e.target === dst.id && (e.source_handle || '') === (handle || ''))) return
   if (dst.type === 'label_detect' && hasAlgoUpstream(src.id)) {
     showToast('推理节点后面不能再接推理节点，请从输入源分叉', 'err')
     return
   }
-  wf.value.graph.edges.push({
+  const edge: WorkflowEdge = {
     id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     source: src.id,
     target: dst.id,
-  })
+  }
+  if (handle) edge.source_handle = handle
+  wf.value.graph.edges.push(edge)
 }
 
 function addNodeFromCatalog(item: CatalogItem, fromNodeId: string | null) {
@@ -679,7 +720,7 @@ function addNodeFromCatalog(item: CatalogItem, fromNodeId: string | null) {
   }
   wf.value.graph.nodes.push(newNode)
   if (fromNode) {
-    tryConnect(fromNode, newNode)
+    tryConnect(fromNode, newNode, fromNode.type === 'multi_rule' ? 'default' : '')
   }
   pickerOpen.value = false
   selectedNodeId.value = newNode.id
@@ -1020,6 +1061,11 @@ onMounted(async () => {
 .wf-port.left.primary { left: -6px; top: 44px; }
 .wf-port.left.secondary { left: -6px; top: 68px; }
 .wf-port.right { right: -6px; top: 51px; }
+.wf-rule-outs { border-top: 1px dashed #e5e7eb; margin: 0 12px; padding-top: 6px; }
+.wf-rule-out { position: relative; height: 24px; display: flex; align-items: center; justify-content: flex-end; }
+.wf-rule-out-label { font-size: 11px; color: #334155; background: #f1f5f9; border-radius: 4px; padding: 1px 6px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-port.right.rule { top: 6px; right: -18px; }
+.wf-port.gray { background: #94a3b8; }
 .wf-node-plus { position: absolute; right: -28px; top: 46px; width: 20px; height: 20px; border-radius: 50%; border: 1px solid #bfdbfe; background: #ffffff; color: #2563eb; font-size: 14px; line-height: 1; display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity 0.15s, background 0.15s; box-shadow: 0 2px 6px rgba(37,99,235,0.15); }
 .wf-node:hover .wf-node-plus, .wf-node.selected .wf-node-plus { opacity: 1; }
 .wf-node-plus:hover { background: #2563eb; color: #ffffff; border-color: #2563eb; }

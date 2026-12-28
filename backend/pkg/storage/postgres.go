@@ -310,6 +310,17 @@ WHERE r.push_status = 'recorded'
       AND COALESCE(n->'params'->>'push_target_id', '') = ''
       AND COALESCE(n->'params'->>'endpoint', '') = ''
   );
+
+ALTER TABLE models ADD COLUMN IF NOT EXISTS access_mode TEXT NOT NULL DEFAULT 'local';
+ALTER TABLE models ADD COLUMN IF NOT EXISTS deploy_target TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN IF NOT EXISTS local_endpoint TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN IF NOT EXISTS local_protocol TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN IF NOT EXISTS api_base_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN IF NOT EXISTS api_protocol TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN IF NOT EXISTS api_model_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN IF NOT EXISTS api_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN IF NOT EXISTS deploy_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN IF NOT EXISTS deploy_error TEXT NOT NULL DEFAULT '';
 `
 
 func mustJSON(v any) []byte {
@@ -330,7 +341,10 @@ func scanJSON[T any](b []byte, dst *T) error {
 // --- Models ---
 
 func (s *PostgresStore) ListModels(ctx context.Context) ([]domain.Model, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,version,framework,uri,label_mapping,default_thresholds,description,COALESCE(enabled,true),created_at,updated_at FROM models ORDER BY updated_at DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,version,framework,uri,label_mapping,default_thresholds,description,COALESCE(enabled,true),created_at,updated_at,
+COALESCE(access_mode,'local'),COALESCE(deploy_target,''),COALESCE(local_endpoint,''),COALESCE(local_protocol,''),
+COALESCE(api_base_url,''),COALESCE(api_protocol,''),COALESCE(api_model_name,''),COALESCE(api_key,''),COALESCE(deploy_status,''),COALESCE(deploy_error,'')
+FROM models ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -339,9 +353,11 @@ func (s *PostgresStore) ListModels(ctx context.Context) ([]domain.Model, error) 
 	for rows.Next() {
 		var m domain.Model
 		var lm, th []byte
-		if err := rows.Scan(&m.ID, &m.Name, &m.Version, &m.Framework, &m.URI, &lm, &th, &m.Description, &m.Enabled, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Version, &m.Framework, &m.URI, &lm, &th, &m.Description, &m.Enabled, &m.CreatedAt, &m.UpdatedAt,
+			&m.AccessMode, &m.DeployTarget, &m.LocalEndpoint, &m.LocalProtocol, &m.APIBaseURL, &m.APIProtocol, &m.APIModelName, &m.APIKey, &m.DeployStatus, &m.DeployError); err != nil {
 			return nil, err
 		}
+		m.APIKeySet = m.APIKey != ""
 		_ = scanJSON(lm, &m.LabelMapping)
 		_ = scanJSON(th, &m.DefaultThresholds)
 		if m.LabelMapping == nil {
@@ -375,18 +391,34 @@ func (s *PostgresStore) SaveModel(ctx context.Context, m *domain.Model) error {
 	}
 	m.UpdatedAt = now
 	_, err := s.db.ExecContext(ctx, `
-INSERT INTO models(id,name,version,framework,uri,label_mapping,default_thresholds,description,enabled,created_at,updated_at)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+INSERT INTO models(id,name,version,framework,uri,label_mapping,default_thresholds,description,enabled,created_at,updated_at,
+access_mode,deploy_target,local_endpoint,local_protocol,api_base_url,api_protocol,api_model_name,api_key)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,version=EXCLUDED.version,framework=EXCLUDED.framework,uri=EXCLUDED.uri,
 label_mapping=EXCLUDED.label_mapping,default_thresholds=EXCLUDED.default_thresholds,description=EXCLUDED.description,
-enabled=EXCLUDED.enabled,updated_at=EXCLUDED.updated_at`,
+enabled=EXCLUDED.enabled,updated_at=EXCLUDED.updated_at,
+access_mode=EXCLUDED.access_mode,deploy_target=EXCLUDED.deploy_target,local_endpoint=EXCLUDED.local_endpoint,local_protocol=EXCLUDED.local_protocol,
+api_base_url=EXCLUDED.api_base_url,api_protocol=EXCLUDED.api_protocol,api_model_name=EXCLUDED.api_model_name,api_key=EXCLUDED.api_key`,
 		m.ID, m.Name, m.Version, m.Framework, m.URI, mustJSON(m.LabelMapping), mustJSON(m.DefaultThresholds),
-		m.Description, m.Enabled, m.CreatedAt, m.UpdatedAt)
+		m.Description, m.Enabled, m.CreatedAt, m.UpdatedAt,
+		m.AccessMode, m.DeployTarget, m.LocalEndpoint, m.LocalProtocol, m.APIBaseURL, m.APIProtocol, m.APIModelName, m.APIKey)
 	return err
 }
 
 func (s *PostgresStore) DeleteModel(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM models WHERE id=$1`, id)
+	return err
+}
+
+// SetModelDeployStatus 记录模型本地部署 / API 连接状态。
+func (s *PostgresStore) SetModelDeployStatus(ctx context.Context, id, status, errMsg string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE models SET deploy_status=$2, deploy_error=$3 WHERE id=$1`, id, status, errMsg)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO model_deployments(id, model_id, replica_id, status, error, updated_at)
+VALUES(gen_random_uuid(), $1, 'default', $2, $3, now())
+ON CONFLICT (model_id, replica_id) DO UPDATE SET status=EXCLUDED.status, error=EXCLUDED.error, updated_at=now()`, id, status, errMsg)
 	return err
 }
 

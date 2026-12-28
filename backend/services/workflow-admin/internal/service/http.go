@@ -35,6 +35,10 @@ func (h *AdminHTTP) Register(srv *khttp.Server) {
 	r.DELETE("/api/v1/models/{id}", h.deleteModel)
 	r.POST("/api/v1/models/{id}/enable", h.enableModel)
 	r.POST("/api/v1/models/{id}/disable", h.disableModel)
+	r.POST("/api/v1/models/{id}/deploy", h.deployModel)
+	r.POST("/api/v1/models/{id}/start", h.startModel)
+	r.POST("/api/v1/models/{id}/stop", h.stopModel)
+	r.POST("/api/v1/models/{id}/test", h.testModel)
 
 	r.GET("/api/v1/algorithms", h.listAlgorithms)
 	r.POST("/api/v1/algorithms", h.createAlgorithm)
@@ -105,7 +109,7 @@ func writeErr(ctx khttp.Context, code int, err error) error {
 }
 
 func (h *AdminHTTP) listModels(ctx khttp.Context) error {
-	items, err := h.uc.ListModels(ctx)
+	items, err := h.uc.ListModelsWithStatus(ctx)
 	if err != nil {
 		return writeErr(ctx, 500, err)
 	}
@@ -120,14 +124,14 @@ func (h *AdminHTTP) createModel(ctx khttp.Context) error {
 	if err != nil {
 		return writeErr(ctx, 400, err)
 	}
-	return ctx.JSON(201, out)
+	return ctx.JSON(201, biz.RedactModel(*out))
 }
 func (h *AdminHTTP) getModel(ctx khttp.Context) error {
 	out, err := h.uc.GetModel(ctx, pathID(ctx))
 	if err != nil {
 		return writeErr(ctx, 404, err)
 	}
-	return ctx.JSON(200, out)
+	return ctx.JSON(200, biz.RedactModel(*out))
 }
 func (h *AdminHTTP) updateModel(ctx khttp.Context) error {
 	var m domain.Model
@@ -139,7 +143,7 @@ func (h *AdminHTTP) updateModel(ctx khttp.Context) error {
 	if err != nil {
 		return writeErr(ctx, 400, err)
 	}
-	return ctx.JSON(200, out)
+	return ctx.JSON(200, biz.RedactModel(*out))
 }
 func (h *AdminHTTP) deleteModel(ctx khttp.Context) error {
 	if err := h.uc.DeleteModel(ctx, pathID(ctx)); err != nil {
@@ -152,14 +156,14 @@ func (h *AdminHTTP) enableModel(ctx khttp.Context) error {
 	if err != nil {
 		return writeErr(ctx, 400, err)
 	}
-	return ctx.JSON(200, out)
+	return ctx.JSON(200, biz.RedactModel(*out))
 }
 func (h *AdminHTTP) disableModel(ctx khttp.Context) error {
 	out, err := h.uc.SetModelEnabled(ctx, pathID(ctx), false)
 	if err != nil {
 		return writeErr(ctx, 400, err)
 	}
-	return ctx.JSON(200, out)
+	return ctx.JSON(200, biz.RedactModel(*out))
 }
 
 func (h *AdminHTTP) listAlgorithms(ctx khttp.Context) error {
@@ -577,4 +581,36 @@ func (h *AdminHTTP) testPrometheus(ctx khttp.Context) error {
 	}
 	httpserver.WriteJSON(ctx.Response(), 200, out)
 	return nil
+}
+
+func (h *AdminHTTP) deployModel(ctx khttp.Context) error {
+	out, err := h.uc.DeployModel(ctx, pathID(ctx))
+	if err != nil {
+		return writeErr(ctx, 400, err)
+	}
+	return ctx.JSON(200, out)
+}
+
+func (h *AdminHTTP) startModel(ctx khttp.Context) error {
+	out, err := h.uc.StartModel(ctx, pathID(ctx))
+	if err != nil {
+		return writeErr(ctx, 400, err)
+	}
+	return ctx.JSON(200, out)
+}
+
+func (h *AdminHTTP) stopModel(ctx khttp.Context) error {
+	out, err := h.uc.StopModel(ctx, pathID(ctx))
+	if err != nil {
+		return writeErr(ctx, 400, err)
+	}
+	return ctx.JSON(200, out)
+}
+
+func (h *AdminHTTP) testModel(ctx khttp.Context) error {
+	out, err := h.uc.TestModel(ctx, pathID(ctx))
+	if err != nil {
+		return writeErr(ctx, 400, err)
+	}
+	return ctx.JSON(200, out)
 }
