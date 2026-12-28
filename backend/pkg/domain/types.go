@@ -65,6 +65,12 @@ const (
 	NodePythonPost      NodeType = "python_post"      // Python 后处理
 	NodeConditionFilter NodeType = "condition_filter" // 条件过滤
 	NodeCountStat       NodeType = "count_stat"       // 区域计数统计
+	NodeMetricAnomaly   NodeType = "metric_anomaly"   // 时序异常推理（服务器监控）
+	NodeLLMJudge        NodeType = "llm_judge"        // LLM 智能研判（服务器监控）
+	NodeListFilter      NodeType = "list_filter"      // 列表条件过滤（服务器监控）
+	NodeParamJudge      NodeType = "param_judge"      // 模型参数条件判断
+	NodeDurationWindow  NodeType = "duration_window"  // 持续窗口 / 防抖
+	NodeOpsWebhook      NodeType = "ops_webhook"      // 运维回调 / 处置触发
 )
 
 // Point 归一化坐标，取值 0~1。
@@ -163,6 +169,8 @@ type WorkflowEdge struct {
 type WorkflowGraph struct {
 	Nodes []WorkflowNode `json:"nodes"`
 	Edges []WorkflowEdge `json:"edges"`
+	// Scene 编排场景：video（视频视觉）/ server（服务器监控）。为空时按设备类型与输入节点推断。
+	Scene string `json:"scene,omitempty"`
 }
 
 // Workflow 编排定义与发布版本。

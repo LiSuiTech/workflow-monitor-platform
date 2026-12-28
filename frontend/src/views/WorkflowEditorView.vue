@@ -18,7 +18,10 @@
         <button class="wf-icon-btn sm" type="button" @click="openVersionModal" title="配置版本管理">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
         </button>
-        <span class="wf-device-pill">{{ deviceTypeLabel }}</span>
+        <span class="wf-scene-switch" role="group" aria-label="流程场景切换">
+          <button type="button" class="wf-scene-btn" :class="{ active: scene === 'video' }" @click="switchScene('video')">视频视觉</button>
+          <button type="button" class="wf-scene-btn" :class="{ active: scene === 'server' }" @click="switchScene('server')">服务器监控</button>
+        </span>
       </div>
       <div class="wf-topbar-right">
         <span v-if="toast" class="wf-toast" :class="toastKind">{{ toast }}</span>
@@ -398,7 +401,33 @@ function showToast(msg: string, kind: 'ok' | 'err' = 'ok') {
   toastTimer = window.setTimeout(() => { toast.value = '' }, 3200)
 }
 
-const isServerFlow = computed(() => wf.value.device_type === 'server')
+// 场景：优先 graph.scene，其次输入节点 params.scene，最后按输入类型 / 设备类型推断（兼容老流程）
+const sceneOverride = ref<'video' | 'server' | null>(null)
+const scene = computed<'video' | 'server'>(() => {
+  if (sceneOverride.value) return sceneOverride.value
+  const g: any = wf.value.graph || {}
+  if (g.scene === 'server' || g.scene === 'video') return g.scene
+  const input = (g.nodes || []).find((n: WorkflowNode) => isInputNodeType(n.type))
+  const ps = input?.params?.scene
+  if (ps === 'server' || ps === 'video') return ps
+  const kind = String(input?.params?.source_kind || '')
+  if (kind === 'prometheus' || kind === 'log_collect' || input?.type === 'log_metric_in') return 'server'
+  if (kind === 'video_stream' || kind === 'image_file') return 'video'
+  return wf.value.device_type === 'server' ? 'server' : 'video'
+})
+const isServerFlow = computed(() => scene.value === 'server')
+
+function switchScene(next: 'video' | 'server') {
+  sceneOverride.value = next
+  ;(wf.value.graph as any).scene = next
+  const input = wf.value.graph.nodes.find((n) => isInputNodeType(n.type))
+  if (input) {
+    if (!input.params) input.params = {}
+    input.params.scene = next
+  }
+  selectedNodeId.value = null
+  activeLibTab.value = 'input'
+}
 const deviceTypeLabel = computed(() => {
   switch (wf.value.device_type) {
     case 'server': return '服务器流程'
@@ -1093,4 +1122,7 @@ onMounted(async () => {
 .wf-btn-switch { border: none; background: #2563eb; color: #ffffff; border-radius: 7px; padding: 6px 14px; font-size: 12px; font-weight: 500; cursor: pointer; }
 .wf-btn-switch:hover { background: #1d4ed8; }
 .wf-btn-used { border: none; background: #dbeafe; color: #60a5fa; border-radius: 7px; padding: 6px 12px; font-size: 12px; font-weight: 500; cursor: not-allowed; }
+.wf-scene-switch { display: inline-flex; margin-left: 8px; padding: 2px; border-radius: 8px; background: #eef2ff; border: 1px solid #dbeafe; }
+.wf-scene-btn { border: none; background: transparent; color: #475569; font-size: 12px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
+.wf-scene-btn.active { background: #2563eb; color: #fff; font-weight: 600; }
 </style>

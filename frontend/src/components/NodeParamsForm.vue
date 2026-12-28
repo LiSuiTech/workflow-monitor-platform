@@ -98,6 +98,48 @@
   </Teleport>
     </template>
 
+    <template v-else-if="type === 'data_push' && isServerOutput">
+      <div class="scope-note"><p><strong>运维告警推送</strong>：把服务器监控产生的告警推送到已登记地址，可附带指标列表与模型研判的根因和建议。</p></div>
+      <div class="push-target-picker">
+        <label>推送地址</label>
+        <input
+          :value="pushTargetInputValue"
+          placeholder="搜索已启用的推送地址"
+          @focus="onPushTargetFocus"
+          @input="onPushTargetInput"
+          @blur="onPushTargetBlur"
+          @click="onPushTargetFocus"
+        />
+        <div v-if="pushTargetOpen" class="push-target-options">
+          <button type="button" class="push-target-option" @mousedown.prevent @click="choosePushTarget('')">未选择</button>
+          <button
+            v-for="t in filteredPushTargets"
+            :key="t.id"
+            type="button"
+            class="push-target-option"
+            :class="{ active: local.push_target_id === t.id }"
+            @mousedown.prevent
+            @click="choosePushTarget(t.id)"
+          >{{ t.name }} · {{ t.address }}</button>
+          <p v-if="!filteredPushTargets.length" class="muted" style="margin:6px 8px">没有匹配的已启用推送地址</p>
+        </div>
+        <p class="muted">当前选择：{{ selectedPushTargetLabel }}</p>
+        <p v-if="pushTargetError" class="banner error">{{ pushTargetError }}</p>
+      </div>
+      <label>告警级别
+        <select v-model="local.severity">
+          <option value="normal">普通</option>
+          <option value="warning">警告</option>
+          <option value="critical">严重</option>
+        </select>
+      </label>
+      <label><input type="checkbox" v-model="local.include_metrics" /> 附带指标列表</label>
+      <label><input type="checkbox" v-model="local.include_model_advice" /> 附带模型根因与处置建议</label>
+      <label>冷却时间(秒) <input type="number" min="0" v-model.number="local.cooldown_sec" /></label>
+      <label>重试次数 <input type="number" min="0" v-model.number="local.retry_count" /></label>
+      <label>重试间隔(ms) <input type="number" min="0" v-model.number="local.retry_interval_ms" /></label>
+    </template>
+
     <template v-else-if="type === 'data_push'">
       <label>推送内容
         <select v-model="local.content">
@@ -149,7 +191,62 @@
       </label>
     </template>
 
-        <template v-else-if="type === 'input_source'">
+    <template v-else-if="type === 'input_source' && inputKind === 'image_file'">
+      <div class="scope-note"><p><strong>图片 / 录像输入</strong>：用于离线识别或抓拍图检测。文件来源在流程绑定或任务中指定。</p></div>
+      <label>输入类型
+        <select v-model="local.media_kind">
+          <option value="image">单张图片</option>
+          <option value="image_batch">批量图片</option>
+          <option value="video_file">离线录像文件</option>
+        </select>
+      </label>
+      <label>文件路径 / 目录 <input v-model="local.file_path" placeholder="例如 /data/snapshots" style="min-width:220px" /></label>
+      <label v-if="local.media_kind === 'image_batch'">每批数量 <input type="number" min="1" v-model.number="local.batch_size" /></label>
+      <label v-if="local.media_kind === 'video_file'">抽帧帧率 <input type="number" min="0.1" step="0.1" v-model.number="local.sample_fps" /></label>
+    </template>
+
+    <template v-else-if="type === 'input_source' && inputKind === 'log_collect'">
+      <div class="scope-note"><p><strong>日志采集输入</strong>：按关键词、正则或级别采集服务器 / 服务日志。设备请到流程列表的「绑定设备」中绑定 server。</p></div>
+      <label>日志来源
+        <select v-model="local.log_source">
+          <option value="file">日志文件</option>
+          <option value="journald">systemd journal</option>
+          <option value="docker">容器日志</option>
+        </select>
+      </label>
+      <label>日志路径 / 服务名 <input v-model="local.log_path" placeholder="例如 /var/log/app.log" style="min-width:220px" /></label>
+      <label>采集间隔 ms <input type="number" min="500" v-model.number="local.collect_interval_ms" /></label>
+      <label>关键词（逗号分隔） <input v-model="logKeywordsText" placeholder="例如 timeout, OOM, panic" style="min-width:220px" /></label>
+      <label>正则表达式 <input v-model="local.log_regex" placeholder="例如 error|failed" style="min-width:220px" /></label>
+      <div class="full">
+        <strong>日志级别</strong>
+        <div class="collect-grid">
+          <label v-for="lv in ['debug', 'info', 'warn', 'error', 'fatal']" :key="lv" class="collect-item">
+            <input type="checkbox" :checked="(local.log_levels || []).includes(lv)" @change="toggleLogLevel(lv, ($event.target as HTMLInputElement).checked)" />
+            <span>{{ lv }}</span>
+          </label>
+        </div>
+      </div>
+    </template>
+
+    <template v-else-if="type === 'input_source' && inputKind === 'prometheus'">
+      <div class="scope-note"><p><strong>Prometheus 指标采集</strong>：指标来自平台 Prometheus。服务器设备请到流程列表的「绑定设备」中绑定。</p></div>
+      <label>采集间隔 ms <input type="number" min="500" v-model.number="local.collect_interval_ms" /></label>
+      <div class="full" style="margin-top:8px">
+        <strong>采集指标</strong>
+        <div class="collect-grid">
+          <label v-for="opt in prometheusCollectOptions" :key="opt.key" class="collect-item">
+            <input type="checkbox" :value="opt.key" :checked="selectedCollectItems.includes(opt.key)" @change="toggleCollectItem(opt.key, ($event.target as HTMLInputElement).checked)" />
+            <span>{{ opt.label }}<small class="muted"> {{ opt.key }}</small></span>
+          </label>
+        </div>
+      </div>
+      <label>自定义 PromQL（可选）
+        <textarea v-model="local.custom_promql" rows="3" placeholder="例如 100 - avg by (instance) (rate(node_cpu_seconds_total{mode='idle'}[5m])) * 100" class="prompt-textarea"></textarea>
+      </label>
+    </template>
+
+    <template v-else-if="type === 'input_source'">
       <p class="muted" v-if="!isServerFlow">视频输入源不在此填写设备。请到流程列表的「绑定设备」中按设备类型绑定 camera/drone/ugv。</p>
       <p class="muted" v-else>服务器输入源不在此填写设备。请到流程列表的「绑定设备」中绑定 server，指标来自平台 Prometheus。</p>
       <label v-if="!isServerFlow">解码帧率 <input type="number" step="0.1" v-model.number="local.decode_fps" /></label>
@@ -470,6 +567,158 @@
       <p v-if="type === 'annotated_stream'" class="muted">运行时通过 ANNOTATED_STREAM_URL_TEMPLATE 或节点上的完整地址推出。本机若没有流媒体服务，不会真正播放。</p>
     </template>
 
+    <template v-else-if="type === 'metric_anomaly'">
+      <div class="scope-note"><p><strong>时序异常推理</strong>：对上游指标列表按滑动窗口计算异常分，输出 is_anomaly、anomaly_score、severity、anomaly_count、summary。</p></div>
+      <label>判断方法
+        <select v-model="local.method">
+          <option value="zscore">基线偏离（z-score）</option>
+          <option value="pct_change">环比变化</option>
+          <option value="baseline_range">基线范围</option>
+        </select>
+      </label>
+      <label v-if="local.method !== 'baseline_range'">{{ local.method === 'pct_change' ? '环比变化阈值(%)' : '偏离阈值(σ)' }}
+        <input type="number" step="0.1" v-model.number="local.threshold" />
+      </label>
+      <template v-if="local.method === 'baseline_range'">
+        <label>基线下限 <input type="number" step="any" v-model.number="local.min_value" /></label>
+        <label>基线上限 <input type="number" step="any" v-model.number="local.max_value" /></label>
+      </template>
+      <label>滑动窗口样本数 <input type="number" min="2" v-model.number="local.window_size" /></label>
+    </template>
+
+    <template v-else-if="type === 'llm_judge'">
+      <div class="scope-note"><p><strong>LLM 智能研判</strong>：调用 OpenAI 兼容 /v1/chat/completions，把指标列表和日志摘要交给模型，解析 need_alert、severity、confidence、root_cause、suggestion。</p></div>
+      <label>接口地址 <input v-model="local.endpoint" placeholder="https://.../v1/chat/completions" style="min-width:240px" /></label>
+      <label>API Key <input type="password" v-model="local.api_key" autocomplete="off" /></label>
+      <label>模型名称 <input v-model="local.model" placeholder="例如 qwen2.5" /></label>
+      <label>系统提示词
+        <textarea v-model="local.system_prompt" rows="4" class="prompt-textarea"></textarea>
+      </label>
+      <label>超时(秒) <input type="number" min="1" v-model.number="local.timeout_sec" /></label>
+      <label>未配置或调用失败时
+        <select v-model="local.fallback_mode">
+          <option value="pass_through">放行（pass_through）</option>
+          <option value="block">阻断（block）</option>
+        </select>
+      </label>
+    </template>
+
+    <template v-else-if="type === 'list_filter'">
+      <div class="scope-note"><p><strong>列表条件过滤</strong>：对指标 / 检测 / 日志列表逐项判断，按命中方式决定是否放行。</p></div>
+      <label>列表来源
+        <select v-model="local.source_field">
+          <option value="metrics">指标列表 metrics</option>
+          <option value="detections">检测 / 异常列表 detections</option>
+          <option value="logs">日志列表 logs</option>
+        </select>
+      </label>
+      <label>判断字段
+        <select v-model="local.field">
+          <option value="value">value 指标值</option>
+          <option value="metric">metric 指标名</option>
+          <option value="host">host 主机</option>
+          <option value="status">status 状态</option>
+          <option value="label">label 标签</option>
+          <option value="confidence">confidence 置信度</option>
+          <option value="level">level 日志级别</option>
+          <option value="message">message 日志内容</option>
+        </select>
+      </label>
+      <label>操作符
+        <select v-model="local.operator">
+          <option v-for="op in ['>', '>=', '<', '<=', '==', '!=', 'contains']" :key="op" :value="op">{{ op }}</option>
+        </select>
+      </label>
+      <label>目标值 <input v-model="local.target_value" /></label>
+      <label>命中方式
+        <select v-model="local.match_mode">
+          <option value="any">任意一项命中（any）</option>
+          <option value="all">全部命中（all）</option>
+          <option value="count_gte">命中数量达到 N（count_gte）</option>
+        </select>
+      </label>
+      <label v-if="local.match_mode === 'count_gte'">最少命中数量 N <input type="number" min="1" v-model.number="local.min_count" /></label>
+    </template>
+
+    <template v-else-if="type === 'param_judge'">
+      <div class="scope-note"><p><strong>模型参数条件判断</strong>：读取上游模型输出参数，按多条规则组合判断；不满足时阻断下游告警。</p></div>
+      <label>规则组合
+        <select v-model="local.logic">
+          <option value="AND">全部满足（AND）</option>
+          <option value="OR">任一满足（OR）</option>
+        </select>
+      </label>
+      <div v-for="(rule, idx) in judgeRules" :key="idx" class="rule-row">
+        <select v-model="rule.field">
+          <option v-for="f in paramFieldOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
+        </select>
+        <select v-model="rule.operator">
+          <option v-for="op in ['>', '>=', '<', '<=', '==', '!=', 'in', 'contains']" :key="op" :value="op">{{ op }}</option>
+        </select>
+        <select v-if="rule.field === 'is_anomaly' || rule.field === 'need_alert'" v-model="rule.value">
+          <option :value="true">是</option>
+          <option :value="false">否</option>
+        </select>
+        <select v-else-if="rule.field === 'severity' && rule.operator !== 'in'" v-model="rule.value">
+          <option value="normal">normal</option>
+          <option value="warning">warning</option>
+          <option value="critical">critical</option>
+        </select>
+        <input v-else v-model="rule.value" :placeholder="rule.operator === 'in' ? '多个值用逗号分隔' : '比较值'" />
+        <button class="btn secondary" type="button" @click="removeRule(idx)">删除</button>
+      </div>
+      <button class="btn secondary" type="button" @click="addRule">+ 添加规则</button>
+    </template>
+
+    <template v-else-if="type === 'duration_window'">
+      <div class="scope-note"><p><strong>持续窗口防抖</strong>：连续命中达到次数、且持续时间达到秒数才放行；恢复正常后自动清零。</p></div>
+      <label>连续命中次数 <input type="number" min="1" v-model.number="local.min_consecutive" /></label>
+      <label>持续秒数（0 表示不限制） <input type="number" min="0" v-model.number="local.min_duration_sec" /></label>
+      <label>分组字段
+        <select v-model="local.group_by">
+          <option value="host">host 主机</option>
+          <option value="service">service 服务</option>
+          <option value="instance_id">instance_id 实例</option>
+        </select>
+      </label>
+    </template>
+
+    <template v-else-if="type === 'fault_correlate'">
+      <div class="scope-note"><p><strong>故障关联聚合</strong>：把时间窗内的多条异常归并，输出 correlated_count、affected_targets 与根因摘要。</p></div>
+      <label>聚合时间窗(秒) <input type="number" min="1" v-model.number="local.window_sec" /></label>
+      <label>分组字段
+        <select v-model="local.group_by">
+          <option value="host">host 主机</option>
+          <option value="service">service 服务</option>
+        </select>
+      </label>
+      <label><input type="checkbox" v-model="local.dedup" /> 去重合并同一目标的同类异常</label>
+    </template>
+
+    <template v-else-if="type === 'ops_webhook'">
+      <div class="scope-note"><p><strong>运维回调 / 处置触发</strong>：向上游异常触发运维 Webhook，可附带模型研判参数。</p></div>
+      <label>Webhook URL <input v-model="local.webhook_url" placeholder="https://ops.example.com/hooks/..." style="min-width:240px" /></label>
+      <label>HTTP 方法
+        <select v-model="local.method">
+          <option value="POST">POST</option>
+          <option value="PUT">PUT</option>
+        </select>
+      </label>
+      <label>动作名称
+        <select v-model="local.action">
+          <option value="restart_service">restart_service 重启服务</option>
+          <option value="create_ticket">create_ticket 创建工单</option>
+          <option value="notify_im">notify_im 通知 IM</option>
+        </select>
+      </label>
+      <label>消息模板
+        <textarea v-model="local.template" rows="3" class="prompt-textarea" placeholder="支持 {{action}} {{severity}} {{root_cause}} {{summary}}"></textarea>
+      </label>
+      <label><input type="checkbox" v-model="local.include_model_output" /> 附带上游模型研判参数</label>
+      <label><input type="checkbox" v-model="local.only_when_alarm" /> 仅在上游产生异常时触发</label>
+      <label>超时(秒) <input type="number" min="1" v-model.number="local.timeout_sec" /></label>
+    </template>
+
     <template v-else>
       <p class="muted">该节点类型暂用通用键值。</p>
       <textarea :value="JSON.stringify(local, null, 2)" rows="10" style="width:100%; font-family:ui-monospace,monospace"
@@ -489,6 +738,57 @@ import { api, errorMessageFromBody } from '../api/client'
 const props = defineProps<{ type: string; modelValue: Record<string, any>; showFaultCorrelate?: boolean; flowKind?: 'video' | 'server' }>()
 // 按流程设备类型区分输入源参数：server 为服务器；其余（含未指定时编辑器推断出的默认值）按视频。
 const isServerFlow = computed(() => props.flowKind === 'server' || (props.flowKind === undefined && props.showFaultCorrelate === true))
+const inputKind = computed(() => {
+  const kind = String(local.source_kind || '')
+  if (kind === 'image_file' || kind === 'log_collect' || kind === 'prometheus' || kind === 'video_stream') return kind
+  return isServerFlow.value ? 'prometheus' : 'video_stream'
+})
+const isServerOutput = computed(() => local.output_scene === 'server' || isServerFlow.value)
+const logKeywordsText = computed({
+  get: () => Array.isArray(local.log_keywords) ? local.log_keywords.join(', ') : String(local.log_keywords || ''),
+  set: (v: string) => { local.log_keywords = v.split(/[,，]/).map(x => x.trim()).filter(Boolean) },
+})
+function toggleLogLevel(lv: string, on: boolean) {
+  const cur = new Set<string>(Array.isArray(local.log_levels) ? local.log_levels : [])
+  if (on) cur.add(lv); else cur.delete(lv)
+  local.log_levels = [...cur]
+}
+const paramFieldOptions = computed(() => {
+  const server = [
+    { value: 'is_anomaly', label: 'is_anomaly 是否异常' },
+    { value: 'anomaly_score', label: 'anomaly_score 异常分' },
+    { value: 'severity', label: 'severity 严重级别' },
+    { value: 'anomaly_count', label: 'anomaly_count 异常数量' },
+    { value: 'confidence', label: 'confidence 置信度' },
+    { value: 'need_alert', label: 'need_alert 是否告警' },
+    { value: 'matched_count', label: 'matched_count 命中数量' },
+    { value: 'correlated_count', label: 'correlated_count 关联数量' },
+    { value: 'root_cause', label: 'root_cause 根因' },
+  ]
+  const video = [
+    { value: 'detection_count', label: 'detection_count 目标数量' },
+    { value: 'confidence', label: 'confidence 置信度' },
+    { value: 'severity', label: 'severity 严重级别' },
+    { value: 'need_alert', label: 'need_alert 是否告警' },
+    { value: 'roi_open', label: 'roi_open ROI 是否开启' },
+    { value: 'matched_count', label: 'matched_count 命中数量' },
+  ]
+  return isServerFlow.value ? server : video
+})
+const judgeRules = computed<any[]>({
+  get: () => {
+    if (!Array.isArray(local.rules)) local.rules = []
+    return local.rules
+  },
+  set: (v) => { local.rules = v },
+})
+function addRule() {
+  if (!Array.isArray(local.rules)) local.rules = []
+  local.rules.push({ field: isServerFlow.value ? 'is_anomaly' : 'detection_count', operator: isServerFlow.value ? '==' : '>=', value: isServerFlow.value ? true : 1 })
+}
+function removeRule(idx: number) {
+  if (Array.isArray(local.rules)) local.rules.splice(idx, 1)
+}
 const emit = defineEmits<{ 'update:modelValue': [Record<string, any>]; apply: []; commit: [] }>()
 
 const local = reactive<Record<string, any>>({})
@@ -1168,4 +1468,6 @@ function onRawChange(text: string) {
 .threshold-row input { min-width: 0 !important; width: 100%; }
 .inline-check { flex-direction: row !important; align-items: center; gap: 6px; }
 .btn.sm { padding: 4px 8px; font-size: 12px; }
+.rule-row { display: grid; grid-template-columns: 1.3fr 0.7fr 1fr auto; gap: 6px; align-items: center; margin: 6px 0; }
+.rule-row select, .rule-row input { min-width: 0; width: 100%; box-sizing: border-box; }
 </style>

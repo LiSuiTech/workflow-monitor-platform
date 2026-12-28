@@ -60,6 +60,7 @@ export interface Workflow {
   graph: {
     nodes: WorkflowNode[]
     edges: WorkflowEdge[]
+    scene?: 'video' | 'server' | string
   }
 }
 

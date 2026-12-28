@@ -69,6 +69,7 @@ func (r *RuleChainRunner) Unregister(instanceID string) {
 		delete(r.graphs, instanceID)
 	}
 	ClearTracker(instanceID)
+	ClearServerNodeState(instanceID)
 }
 
 // Process 通过 RuleGo 规则链处理一帧。返回结果中 ViaRuleGo/ExecPath 可证明走了规则链。
@@ -115,6 +116,12 @@ func (r *RuleChainRunner) Process(in ProcessFrameInput) (domain.FrameResult, Fra
 		MonitorServices:   services,
 		ViaRuleGo:         false,
 		ExecPath:          nil,
+	}
+	if len(in.Metadata) > 0 {
+		payload.Metadata = map[string]any{}
+		for k, v := range in.Metadata {
+			payload.Metadata[k] = v
+		}
 	}
 	raw, _ := json.Marshal(payload)
 	msg := types.NewMsg(0, "WM_FRAME", types.JSON, types.NewMetadata(), string(raw))

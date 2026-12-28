@@ -536,8 +536,6 @@ func validateGraph(g domain.WorkflowGraph) error {
 			return fmt.Errorf("不允许使用独立阈值节点，请在检测节点内配置阈值")
 		case domain.NodeAlarmGate:
 			return fmt.Errorf("告警门控不是独立节点，请在数据推送中设置告警冷却")
-		case domain.NodeFaultCorrelate:
-			return fmt.Errorf("故障关联不是独立节点，请在服务器输入源参数中设置")
 		}
 	}
 	if inputCount == 0 {
@@ -661,7 +659,7 @@ func cloneGraph(g domain.WorkflowGraph) domain.WorkflowGraph {
 	}
 	edges := make([]domain.WorkflowEdge, len(g.Edges))
 	copy(edges, g.Edges)
-	return domain.WorkflowGraph{Nodes: nodes, Edges: edges}
+	return domain.WorkflowGraph{Nodes: nodes, Edges: edges, Scene: g.Scene}
 }
 
 func DefaultSkills() []domain.Skill {

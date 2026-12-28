@@ -20,13 +20,24 @@ export const VIDEO_CATALOG: CatalogItem[] = [
   {
     key: 'input_video',
     type: 'input_source',
-    title: '视频输入组件',
-    desc: '视频输入组件，用于从摄像头或无人机视频流接入画面',
+    title: '视频流输入',
+    desc: '从摄像头或无人机 RTSP 实时视频流接入画面',
     tab: 'input',
     tabLabel: '输入',
     group: '视频任务',
     videoOnly: true,
-    defaultParams: () => ({ decode_fps: 5 }),
+    defaultParams: () => ({ source_kind: 'video_stream', decode_fps: 5 }),
+  },
+  {
+    key: 'input_image',
+    type: 'input_source',
+    title: '图片 / 录像输入',
+    desc: '接入单张图片、批量图片或离线录像文件，用于离线识别与抓拍图检测',
+    tab: 'input',
+    tabLabel: '输入',
+    group: '离线输入',
+    videoOnly: true,
+    defaultParams: () => ({ source_kind: 'image_file', media_kind: 'image', file_path: '', batch_size: 1, sample_fps: 1 }),
   },
   {
     key: 'infer_detect',
@@ -246,6 +257,19 @@ export const VIDEO_CATALOG: CatalogItem[] = [
     videoOnly: true,
     defaultParams: () => ({ source: 'camera_fixed', padding: 0, display_mode: 'stretch', aspect_ratio: '16:9' }),
   },
+  {
+    key: 'post_param_judge_video',
+    type: 'param_judge',
+    title: '模型参数条件判断',
+    desc: '按上游模型输出参数（置信度、类别、数量等）组合多条规则做二次条件判断',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '参数判断',
+    defaultParams: () => ({
+      logic: 'AND',
+      rules: [{ field: 'detection_count', operator: '>=', value: 1 }],
+    }),
+  },
   // 输出
   {
     key: 'output_push',
@@ -283,40 +307,155 @@ export const VIDEO_CATALOG: CatalogItem[] = [
 
 export const SERVER_CATALOG: CatalogItem[] = [
   {
-    key: 'input_server',
+    key: 'input_prometheus',
     type: 'input_source',
-    title: '服务器采集输入',
-    desc: '从 Prometheus 采集服务器 CPU、内存、磁盘等指标数据',
+    title: 'Prometheus 指标采集',
+    desc: '从平台 Prometheus 采集服务器 CPU、内存、磁盘、网络等指标或自定义 PromQL',
     tab: 'input',
     tabLabel: '输入',
     group: '服务器采集',
     serverOnly: true,
-    defaultParams: () => ({ collect_interval_ms: 5000, items: ['cpu_usage', 'mem_usage'] }),
+    defaultParams: () => ({ source_kind: 'prometheus', scene: 'server', collect_interval_ms: 5000, items: ['node_cpu_seconds_total', 'node_memory_MemAvailable_bytes'], custom_promql: '' }),
   },
   {
-    key: 'infer_metric',
-    type: 'label_detect',
-    paradigm: 'metric_detect',
-    title: '指标检测',
-    desc: '按采集指标设置高于/低于阈值与连续次数判断异常',
+    key: 'input_log',
+    type: 'input_source',
+    title: '日志采集输入',
+    desc: '按关键词、正则或日志级别采集服务器或服务日志',
+    tab: 'input',
+    tabLabel: '输入',
+    group: '服务器采集',
+    serverOnly: true,
+    defaultParams: () => ({ source_kind: 'log_collect', scene: 'server', collect_interval_ms: 5000, log_path: '', log_keywords: [], log_regex: '', log_levels: ['error', 'warn'], log_source: 'file' }),
+  },
+  {
+    key: 'infer_metric_anomaly',
+    type: 'metric_anomaly',
+    title: '时序异常推理',
+    desc: '对指标列表做基线偏离（z-score）、环比变化或基线范围判断，输出异常分与严重级别',
     tab: 'infer',
     tabLabel: '推理',
     group: '推理组件',
+    badge: { text: '模型节点', tone: 'blue' },
     serverOnly: true,
-    defaultParams: () => ({ labels: [], per_label: {} }),
+    defaultParams: () => ({ method: 'zscore', threshold: 2.5, window_size: 10, min_value: '', max_value: '' }),
   },
   {
-    key: 'post_scope',
-    type: 'monitor_scope',
-    title: '监控范围',
-    desc: '按主机与服务限定告警生效范围，对应视频流程中的 ROI',
+    key: 'infer_llm_judge',
+    type: 'llm_judge',
+    title: 'LLM 智能研判',
+    desc: '把异常指标列表与关联日志交给大模型研判，输出是否告警、级别、置信度、根因与建议',
+    tab: 'infer',
+    tabLabel: '推理',
+    group: '推理组件',
+    badge: { text: '模型节点', tone: 'blue' },
+    serverOnly: true,
+    defaultParams: () => ({ endpoint: '', api_key: '', model: '', system_prompt: '你是运维告警研判助手，请只返回 JSON：need_alert、severity、confidence、root_cause、suggestion。', timeout_sec: 10, fallback_mode: 'pass_through' }),
+  },
+  {
+    key: 'post_list_filter',
+    type: 'list_filter',
+    title: '列表条件过滤',
+    desc: '对多主机、多指标列表按字段条件过滤，支持任意命中、全部命中或命中数量达到 N',
     tab: 'post',
     tabLabel: '后处理',
-    group: '条件过滤',
+    group: '列表判断',
     serverOnly: true,
-    defaultParams: () => ({ hosts: [], services: [], default_open: false }),
+    defaultParams: () => ({ source_field: 'metrics', field: 'value', operator: '>', target_value: 85, match_mode: 'any', min_count: 2 }),
   },
-  ...VIDEO_CATALOG.filter((item) => !item.videoOnly && item.tab !== 'input' && item.tab !== 'infer'),
+  {
+    key: 'post_param_judge',
+    type: 'param_judge',
+    title: '模型参数条件判断',
+    desc: '按上游推理输出的参数（是否异常、异常分、级别、置信度、是否告警等）组合多条规则判断',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '参数判断',
+    defaultParams: () => ({
+      logic: 'AND',
+      rules: [
+        { field: 'is_anomaly', operator: '==', value: true },
+        { field: 'severity', operator: 'in', value: 'warning,critical' },
+      ],
+    }),
+  },
+  {
+    key: 'post_duration_window',
+    type: 'duration_window',
+    title: '持续窗口防抖',
+    desc: '连续命中 N 次或持续 M 秒才放行，恢复正常后自动清零，过滤瞬时毛刺',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '列表判断',
+    serverOnly: true,
+    defaultParams: () => ({ min_consecutive: 3, min_duration_sec: 0, group_by: 'host' }),
+  },
+  {
+    key: 'post_fault_correlate',
+    type: 'fault_correlate',
+    title: '故障关联聚合',
+    desc: '把时间窗内多主机、多服务的异常归并为一条事件，输出影响范围与根因摘要',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '关联聚合',
+    serverOnly: true,
+    defaultParams: () => ({ window_sec: 60, group_by: 'host', dedup: true }),
+  },
+  {
+    key: 'post_python_server',
+    type: 'python_post',
+    title: 'Python 后处理组件',
+    desc: '用自定义 Python 脚本处理指标、日志与模型研判结果',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '数据处理',
+    defaultParams: () => ({
+      exec_mode: 'script',
+      timeout_ms: 1000,
+      script: '# def post_process(metrics, context):\n#     return [m for m in metrics if m["value"] > 85]',
+    }),
+  },
+  {
+    key: 'output_ops_push',
+    type: 'data_push',
+    title: '运维告警推送',
+    desc: '把服务器监控告警、指标列表与模型根因建议推送到已登记的推送地址',
+    tab: 'output',
+    tabLabel: '输出',
+    group: '运维输出',
+    serverOnly: true,
+    defaultParams: () => ({
+      output_scene: 'server',
+      push_target_id: '',
+      endpoint: '',
+      severity: 'warning',
+      include_metrics: true,
+      include_model_advice: true,
+      cooldown_sec: 60,
+      retry_count: 3,
+      retry_interval_ms: 1000,
+    }),
+  },
+  {
+    key: 'output_ops_webhook',
+    type: 'ops_webhook',
+    title: '运维回调 / 处置触发',
+    desc: '调用运维 Webhook 触发重启服务、创建工单或通知 IM 等处置动作',
+    tab: 'output',
+    tabLabel: '输出',
+    group: '运维输出',
+    serverOnly: true,
+    defaultParams: () => ({
+      output_scene: 'server',
+      webhook_url: '',
+      method: 'POST',
+      action: 'notify_im',
+      template: '[{{severity}}] {{action}}：{{root_cause}}',
+      include_model_output: true,
+      only_when_alarm: true,
+      timeout_sec: 5,
+    }),
+  },
 ]
 
 export function getCatalog(isServerFlow: boolean): CatalogItem[] {
@@ -327,8 +466,14 @@ export function nodeDisplayTitle(node: { type: string; name?: string; params?: R
   const custom = (node.name || '').trim()
   const p = node.params || {}
   if (node.type === 'input_source' || node.type === 'video_in' || node.type === 'log_metric_in') {
-    if (custom && !['输入源', '视频接入', '日志指标接入', 'input_source'].includes(custom)) return custom
-    return isServerFlow ? '服务器采集输入' : '视频输入组件'
+    const kind = String(p.source_kind || '')
+    const generic = ['输入源', '视频接入', '日志指标接入', 'input_source', '视频输入组件', '服务器采集输入']
+    if (custom && !generic.includes(custom)) return custom
+    if (kind === 'image_file') return '图片 / 录像输入'
+    if (kind === 'log_collect') return '日志采集输入'
+    if (kind === 'prometheus') return 'Prometheus 指标采集'
+    if (kind === 'video_stream') return '视频流输入'
+    return isServerFlow ? 'Prometheus 指标采集' : '视频流输入'
   }
   if (node.type === 'label_detect') {
     if (isServerFlow) return custom && custom !== '标签检测' ? custom : '指标检测'
@@ -357,7 +502,17 @@ export function nodeDisplayTitle(node: { type: string; name?: string; params?: R
       default: return '类别过滤组件'
     }
   }
-  if (node.type === 'data_push') return custom && custom !== '数据推送' ? custom : '事件上报组件'
+  if (node.type === 'data_push') {
+    if (p.output_scene === 'server' || (isServerFlow && (!custom || custom === '数据推送' || custom === '事件上报组件'))) return custom && !['数据推送', '事件上报组件'].includes(custom) ? custom : '运维告警推送'
+    return custom && custom !== '数据推送' ? custom : '事件上报组件'
+  }
+  if (node.type === 'metric_anomaly') return custom || '时序异常推理'
+  if (node.type === 'llm_judge') return custom || 'LLM 智能研判'
+  if (node.type === 'list_filter') return custom || '列表条件过滤'
+  if (node.type === 'param_judge') return custom || '模型参数条件判断'
+  if (node.type === 'duration_window') return custom || '持续窗口防抖'
+  if (node.type === 'fault_correlate') return custom || '故障关联聚合'
+  if (node.type === 'ops_webhook') return custom || '运维回调 / 处置触发'
   if (node.type === 'annotated_stream') return custom && custom !== '标注直播流' ? custom : '视频编码推流组件'
   return custom || '处理组件'
 }
@@ -427,7 +582,19 @@ export function nodeCategoryMeta(node: { type: string; params?: Record<string, a
       return { cat: '后处理', sub: '图像处理', tab: 'post' }
     case 'data_push':
     case 'annotated_stream':
-      return { cat: '输出', sub: '结果生成', tab: 'output' }
+      return { cat: '输出', sub: isServerFlow || p.output_scene === 'server' ? '运维输出' : '结果生成', tab: 'output' }
+    case 'ops_webhook':
+      return { cat: '输出', sub: '运维输出', tab: 'output' }
+    case 'metric_anomaly':
+    case 'llm_judge':
+      return { cat: '推理', sub: '推理组件', tab: 'infer' }
+    case 'list_filter':
+    case 'duration_window':
+      return { cat: '后处理', sub: '列表判断', tab: 'post' }
+    case 'param_judge':
+      return { cat: '后处理', sub: '参数判断', tab: 'post' }
+    case 'fault_correlate':
+      return { cat: '后处理', sub: '关联聚合', tab: 'post' }
     default:
       return { cat: '处理', sub: '通用组件', tab: 'post' }
   }
@@ -438,7 +605,7 @@ export function isInputNodeType(t: string): boolean {
 }
 
 export function isTerminalNodeType(t: string): boolean {
-  return t === 'data_push' || t === 'annotated_stream'
+  return t === 'data_push' || t === 'annotated_stream' || t === 'ops_webhook'
 }
 
 // 端口颜色语义：紫蓝色 = 原始视频流/采集流，绿色 = 推理/后处理结构化结果

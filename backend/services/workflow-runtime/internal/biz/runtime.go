@@ -308,5 +308,5 @@ func cloneGraph(g domain.WorkflowGraph) domain.WorkflowGraph {
 	}
 	edges := make([]domain.WorkflowEdge, len(g.Edges))
 	copy(edges, g.Edges)
-	return domain.WorkflowGraph{Nodes: nodes, Edges: edges}
+	return domain.WorkflowGraph{Nodes: nodes, Edges: edges, Scene: g.Scene}
 }

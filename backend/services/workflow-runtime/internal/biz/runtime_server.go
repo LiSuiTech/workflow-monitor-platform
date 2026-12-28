@@ -2,6 +2,7 @@ package biz
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -140,6 +141,7 @@ func (uc *RuntimeUsecase) ProcessServerSample(ctx context.Context, instanceID, d
 	res, err := uc.scheduler.Process(engine.ProcessFrameInput{
 		Instance: inst, DeviceID: deviceID, FrameID: uuid.NewString(), Timestamp: now,
 		RawDetections: detections, DefaultThresholds: defaults,
+		Metadata: serverSampleMetadata(deviceID, sample),
 	})
 	if err != nil {
 		return res, nil, err
@@ -289,4 +291,56 @@ func mergeCollectItems(node domain.WorkflowNode, items []string) []string {
 		out = append(out, item)
 	}
 	return out
+}
+
+// serverSampleMetadata 把采集到的 Prometheus 指标与日志放进 RuleGo 载荷 metadata，
+// 供时序异常推理、列表条件过滤、LLM 研判等服务器监控节点读取完整指标列表。
+func serverSampleMetadata(deviceID string, sample map[string]any) map[string]any {
+	meta := map[string]any{}
+	if sample == nil {
+		return meta
+	}
+	host := deviceID
+	if raw, ok := sample["sample"]; ok {
+		b, err := json.Marshal(raw)
+		if err == nil {
+			var sm map[string]any
+			if json.Unmarshal(b, &sm) == nil {
+				if h, ok := sm["host"].(string); ok && h != "" {
+					host = h
+				}
+				if svc, ok := sm["service"].(string); ok && svc != "" {
+					meta["service"] = svc
+				}
+			}
+		}
+	}
+	meta["host"] = host
+	if m, ok := sample["metrics"]; ok {
+		b, err := json.Marshal(m)
+		if err == nil {
+			var mm map[string]any
+			if json.Unmarshal(b, &mm) == nil {
+				items := make([]map[string]any, 0, len(mm))
+				keys := make([]string, 0, len(mm))
+				for k := range mm {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					items = append(items, map[string]any{"metric": k, "key": k, "value": mm[k], "host": host})
+				}
+				meta["metrics"] = items
+			} else {
+				meta["metrics"] = m
+			}
+		}
+	}
+	if logs, ok := sample["logs"]; ok {
+		meta["logs"] = logs
+	}
+	if src, ok := sample["source"]; ok {
+		meta["source"] = src
+	}
+	return meta
 }

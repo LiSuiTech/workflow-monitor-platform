@@ -146,6 +146,8 @@ type ProcessFrameInput struct {
 	Tracker         *alarm.ConsecutiveTracker
 	MonitorHosts    []string
 	MonitorServices []string
+	// Metadata 输入侧附带的结构化数据（如服务器采集的 metrics / logs）。
+	Metadata map[string]any
 }
 
 // ProcessFrame 执行阈值过滤与告警门控。

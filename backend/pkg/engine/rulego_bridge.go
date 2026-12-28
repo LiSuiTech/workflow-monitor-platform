@@ -134,6 +134,20 @@ func mapNodeType(t domain.NodeType) string {
 		return "wm/condition_filter"
 	case domain.NodeCountStat:
 		return "wm/count_stat"
+	case domain.NodeMetricAnomaly:
+		return "wm/metric_anomaly"
+	case domain.NodeLLMJudge:
+		return "wm/llm_judge"
+	case domain.NodeListFilter:
+		return "wm/list_filter"
+	case domain.NodeParamJudge:
+		return "wm/param_judge"
+	case domain.NodeDurationWindow:
+		return "wm/duration_window"
+	case domain.NodeFaultCorrelate:
+		return "wm/fault_correlate"
+	case domain.NodeOpsWebhook:
+		return "wm/ops_webhook"
 	default:
 		return "wm/passthrough"
 	}
