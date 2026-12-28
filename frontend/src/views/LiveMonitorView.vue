@@ -24,6 +24,7 @@
         <button class="btn" :class="roiOpen ? 'secondary' : ''" :disabled="!selectedId || roiBusy" @click="toggleROI">
           {{ roiOpen ? '关闭 ROI' : '开启 ROI' }}
         </button>
+        <button class="btn roi-draw-btn" :disabled="!selectedId" @click="openRoiModal">画框设置 ROI</button>
       </div>
     </div>
 
@@ -96,12 +97,19 @@
         </div>
       </aside>
     </div>
+    <LiveRoiModal
+      :visible="roiModalOpen"
+      :instance="roiModalInstance"
+      @close="roiModalOpen = false"
+      @saved="onRoiSaved"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, runtimeBase } from '../api/client'
+import LiveRoiModal from '../components/LiveRoiModal.vue'
 
 const instances = ref<any[]>([])
 const devices = ref<any[]>([])
@@ -113,6 +121,14 @@ const error = ref('')
 const nonce = ref(Date.now())
 const quadStatus = ref<Record<string, any>>({})
 const roiBusy = ref(false)
+const roiModalOpen = ref(false)
+const roiModalInstance = computed(() => {
+  const inst = selected.value
+  if (!inst) return null
+  // 以实时状态里的 ROI 开关为准，框坐标取实例上的 roi_state
+  const open = status.value?.roi_open ?? inst.roi_state?.open
+  return { ...inst, roi_state: { ...(inst.roi_state || {}), open: !!open } }
+})
 let timer: number | undefined
 
 const running = computed(() => instances.value.filter((i) => i.status === 'running'))
@@ -266,6 +282,16 @@ async function toggleROI() {
   }
 }
 
+function openRoiModal() {
+  if (!selectedId.value) return
+  roiModalOpen.value = true
+}
+
+async function onRoiSaved() {
+  await poll()
+  nonce.value = Date.now()
+}
+
 function deviceName(id: string) {
   return devices.value.find((d) => d.id === id)?.name || id || '-'
 }
@@ -377,4 +403,6 @@ onBeforeUnmount(() => { if (timer) window.clearInterval(timer) })
 .alarm-feed { list-style: none; padding: 0; margin: 0; max-height: 420px; overflow: auto; }
 .alarm-feed li { padding: 8px 0; border-bottom: 1px solid #e2e8f0; }
 @media (max-width: 1100px) { .live-layout { grid-template-columns: 1fr; } .player-grid.two, .player-grid.four { grid-template-columns: 1fr; } }
+.roi-draw-btn { background: #ca8a04; }
+.roi-draw-btn:hover { background: #a16207; }
 </style>

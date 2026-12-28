@@ -40,7 +40,7 @@
               <button class="btn secondary" @click="select(inst)">详情</button>
               <template v-if="inst.status==='running'">
                 <button class="btn ghost" @click="openLabels(inst)">标签</button>
-                <button v-if="isVideoTask(inst)" class="btn ghost" @click="toggleROI(inst)">{{ inst.roi_state?.open ? '关框 (ROI)' : '开框 (ROI)' }}</button>
+                <button v-if="isVideoTask(inst)" class="btn ghost" @click="openRoiModal(inst)">设置 ROI</button>
                 <button v-else class="btn ghost" @click="doSetScope(inst, !inst.scope_open)">{{ inst.scope_open ? '关范围' : '开范围' }}</button>
                 <button class="btn ghost" @click="openSwitch(inst)">切模型/流程</button>
                 <button class="btn danger" @click="stop(inst.id)">停止</button>
@@ -153,6 +153,13 @@
         <p v-if="formError" class="banner error full" style="margin:0">{{ formError }}</p>
       </div>
     </ModalDialog>
+
+    <LiveRoiModal
+      :visible="roiModalOpen"
+      :instance="roiModalInst"
+      @close="roiModalOpen = false"
+      @saved="onRoiSaved"
+    />
   </div>
 </template>
 
@@ -160,6 +167,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api/client'
 import ModalDialog from '../components/ModalDialog.vue'
+import LiveRoiModal from '../components/LiveRoiModal.vue'
 import ListPager from '../components/ListPager.vue'
 import { usePagination } from '../composables/usePagination'
 
@@ -178,6 +186,8 @@ const saving = ref(false)
 
 const startOpen = ref(false)
 const labelsOpen = ref(false)
+const roiModalOpen = ref(false)
+const roiModalInst = ref<any | null>(null)
 const switchOpen = ref(false)
 const actionInst = ref<any | null>(null)
 
@@ -206,32 +216,16 @@ function isVideoTask(inst: any) {
   return false
 }
 
-async function toggleROI(inst: any) {
-  try {
-    if (inst.roi_state?.open) {
-      await api.closeROI(inst.id)
-      showOk('告警框（ROI）已关闭')
-    } else {
-      const st = inst.roi_state || {}
-      const node = (inst.graph_snapshot?.nodes || []).find((n: any) => n?.type === 'roi')
-      const np = node?.params || {}
-      const body: any = {
-        source: st.source || np.source || 'camera_fixed',
-        box: st.box || np.box || { x: 0, y: 0, width: 1, height: 1 },
-        aspect_ratio: st.aspect_ratio || np.aspect_ratio || '',
-        display_mode: st.display_mode || np.display_mode || '',
-      }
-      if (st.polygon || np.polygon) body.polygon = st.polygon || np.polygon
-      if (st.ref_width) body.ref_width = st.ref_width
-      if (st.ref_height) body.ref_height = st.ref_height
-      await api.openROI(inst.id, body)
-      showOk('告警框（ROI）已打开')
-    }
-    await reload()
-  } catch (e: any) {
-    showErr(e.message || String(e))
-  }
+function openRoiModal(inst: any) {
+  roiModalInst.value = inst
+  roiModalOpen.value = true
 }
+
+async function onRoiSaved(payload: { action: 'open' | 'close' }) {
+  showOk(payload?.action === 'close' ? '告警框（ROI）已关闭' : 'ROI 已保存并开启')
+  await reload()
+}
+
 const startForm = reactive({ workflow_id: '', name: '', device_id: '' })
 const switchKind = ref<'workflow' | 'model' | 'algorithm'>('workflow')
 const switchWf = ref('')
