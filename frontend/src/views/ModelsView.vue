@@ -30,14 +30,14 @@
             <td>{{ formatMap(m.label_mapping) }}</td>
             <td>{{ formatMap(m.default_thresholds) }}</td>
             <td><span class="tag" :class="m.enabled?'ok':''">{{ m.enabled ? '是' : '否' }}</span></td>
-            <td class="row">
+            <td class="row ops">
               <button class="btn secondary" @click="openEdit(m)">编辑</button>
               <template v-if="m.access_mode !== 'api'">
-                <button class="btn ghost" @click="deploy(m, 'deploy')">部署</button>
-                <button class="btn ghost" @click="deploy(m, 'start')">启动</button>
-                <button class="btn ghost" @click="deploy(m, 'stop')">停止</button>
+                <button v-if="localAction(m) === 'deploy'" class="btn ghost" @click="deploy(m, 'deploy')">部署</button>
+                <button v-else-if="localAction(m) === 'start'" class="btn ghost" @click="deploy(m, 'start')">启动</button>
+                <button v-else-if="localAction(m) === 'stop'" class="btn ghost" @click="deploy(m, 'stop')">停止</button>
               </template>
-              <button class="btn ghost" @click="test(m)">测试请求</button>
+              <button v-else class="btn ghost" @click="test(m)">测试请求</button>
               <button class="btn ghost" @click="toggle(m)">{{ m.enabled ? '停用' : '启用' }}</button>
               <button class="btn danger" @click="remove(m)">删除</button>
             </td>
@@ -57,16 +57,14 @@
         <label>版本<input v-model="form.version" /></label>
         <label>框架
           <select v-model="form.framework">
-            <option value="onnx">ONNX</option>
-            <option value="tensorrt">TensorRT</option>
-            <option value="openvino">OpenVINO</option>
+            <option v-for="opt in frameworkOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
           </select>
         </label>
         <label>模型地址<input v-model="form.uri" placeholder="file:// 或 http(s)://" /></label>
         <label class="full">接入方式
           <span class="access-switch">
-            <label><input type="radio" value="local" v-model="form.access_mode" /> 本地部署</label>
-            <label><input type="radio" value="api" v-model="form.access_mode" /> API 请求</label>
+            <label><input type="radio" value="local" v-model="form.access_mode" @change="onAccessModeChange" /> 本地部署</label>
+            <label><input type="radio" value="api" v-model="form.access_mode" @change="onAccessModeChange" /> API 请求</label>
           </span>
         </label>
         <template v-if="form.access_mode !== 'api'">
@@ -119,6 +117,53 @@ const mappingText = ref('person:人')
 const thresholdText = ref('人:0.5')
 const form = reactive({ name: '', version: '1', framework: 'onnx', uri: '', description: '', access_mode: 'local', deploy_target: '', local_endpoint: '', local_protocol: '', api_base_url: '', api_protocol: 'openai', api_model_name: '', api_key: '' })
 const editingKeySet = ref(false)
+const LOCAL_FRAMEWORKS = [
+  { value: 'onnx', label: 'ONNX' },
+  { value: 'tensorrt', label: 'TensorRT' },
+  { value: 'openvino', label: 'OpenVINO' },
+]
+const API_FRAMEWORKS = [{ value: 'vllm', label: 'vLLM' }]
+const FRAMEWORK_LABELS: Record<string, string> = { onnx: 'ONNX', tensorrt: 'TensorRT', openvino: 'OpenVINO', vllm: 'vLLM' }
+const lastLocalFramework = ref('onnx')
+// 按接入方式给出框架选项；库里已保存但不在当前列表中的框架也保留，保证回显且普通保存不改写。
+const frameworkOptions = computed(() => {
+  const base = form.access_mode === 'api' ? API_FRAMEWORKS : LOCAL_FRAMEWORKS
+  const cur = String(form.framework || '').trim()
+  if (cur && !base.some(o => o.value === cur)) {
+    return [...base, { value: cur, label: FRAMEWORK_LABELS[cur.toLowerCase()] || cur }]
+  }
+  return base
+})
+function onAccessModeChange() {
+  if (form.access_mode === 'api') {
+    if (String(form.framework || '').toLowerCase() !== 'vllm') lastLocalFramework.value = form.framework || 'onnx'
+    form.framework = 'vllm'
+    if (!editingId.value) {
+      if (mappingText.value.trim() === 'person:人') mappingText.value = ''
+      if (thresholdText.value.trim() === '人:0.5') thresholdText.value = ''
+    }
+  } else {
+    if (!form.framework || String(form.framework).toLowerCase() === 'vllm') {
+      const prev = lastLocalFramework.value
+      form.framework = prev && prev.toLowerCase() !== 'vllm' ? prev : 'onnx'
+    }
+    if (!editingId.value) {
+      if (!mappingText.value.trim()) mappingText.value = 'person:人'
+      if (!thresholdText.value.trim()) thresholdText.value = '人:0.5'
+    }
+  }
+}
+// 本地模型按状态只给一个动作：未部署/失败 → 部署；已停止 → 启动；运行中 → 停止。
+// 平台实测视频共用的 YOLO 本地服务不允许在模型管理中停止，因此运行中的 YOLO 不显示停止。
+function localAction(m: any): 'deploy' | 'start' | 'stop' | '' {
+  const s = m.deploy_status || 'not_deployed'
+  if (s === 'running') {
+    const key = `${m.name || ''} ${m.uri || ''}`.toLowerCase()
+    return key.includes('yolo') ? '' : 'stop'
+  }
+  if (s === 'stopped') return 'start'
+  return 'deploy'
+}
 function statusText(s: string, mode: string) {
   const map: Record<string, string> = { running: '运行中', stopped: '已停止', not_deployed: '未部署', connected: '已连通', failed: mode === 'api' ? '连接失败' : '部署失败', not_connected: '未接入', untested: '未测试' }
   return map[s] || (mode === 'api' ? '未测试' : '未部署')
@@ -199,6 +244,7 @@ function resetForm() {
   form.api_model_name = ''
   form.api_key = ''
   editingKeySet.value = false
+  lastLocalFramework.value = 'onnx'
   mappingText.value = 'person:人'
   thresholdText.value = '人:0.5'
   formError.value = ''
@@ -224,6 +270,7 @@ function openEdit(m: any) {
   form.api_model_name = m.api_model_name || ''
   form.api_key = ''
   editingKeySet.value = !!m.api_key_set
+  lastLocalFramework.value = form.access_mode === 'local' && String(form.framework).toLowerCase() !== 'vllm' ? form.framework : 'onnx'
   mappingText.value = formatMap(m.label_mapping).replace(/^-\s*$/, '') === '-' ? '' : Object.entries(m.label_mapping || {}).map(([k, v]) => `${k}:${v}`).join(', ')
   thresholdText.value = Object.entries(m.default_thresholds || {}).map(([k, v]) => `${k}:${v}`).join(', ')
   formError.value = ''
@@ -292,6 +339,7 @@ onMounted(load)
 .tag.local { background: #e0f2fe; color: #0369a1; }
 .tag.bad { background: #fee2e2; color: #b91c1c; }
 .status-err { font-size: 12px; max-width: 220px; }
-td .row, td.row { flex-wrap: wrap; }
+td.ops { flex-wrap: nowrap; white-space: nowrap; gap: 8px; }
+td.ops .btn { padding: 6px 10px; }
 </style>
 
