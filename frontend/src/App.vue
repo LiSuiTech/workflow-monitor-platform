@@ -29,5 +29,5 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
 const route = useRoute()
-const isFullscreenEditor = computed(() => route.path.startsWith(/workflows/) && route.path.length > 11)
+const isFullscreenEditor = computed(() => route.path.startsWith('/workflows/') && route.path.length > 11)
 </script>
