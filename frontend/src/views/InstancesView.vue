@@ -2,8 +2,8 @@
   <div>
     <div class="page-header">
       <div>
-        <h2>运行实例</h2>
-        <p class="muted" style="margin:4px 0 0">无频率接口。可设置标签、监控范围、切换流程/算法/模型。无人机 ROI 由外部运行时接口在到位后传入、识别结束后关闭；摄像头 ROI 固定。</p>
+        <h2>任务管理</h2>
+        <p class="muted" style="margin:4px 0 0">查看和管理已启动的检测任务。运行中的任务可调整检测标签、开关告警框（ROI），或切换模型/流程；已停止的任务可点「详情」查看告警记录。</p>
       </div>
       <div class="row">
         <button class="btn secondary" @click="reload">刷新</button>
@@ -24,7 +24,7 @@
       </div>
       <table v-else>
         <thead>
-          <tr><th>名称</th><th>状态</th><th>流程版本</th><th>标签</th><th>ROI</th><th>范围</th><th>操作</th></tr>
+          <tr><th>名称</th><th>状态</th><th>流程版本</th><th>标签</th><th>告警开关</th><th>操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="inst in paged" :key="inst.id" :class="{ active: selected?.id === inst.id }">
@@ -32,15 +32,19 @@
             <td><span class="tag" :class="inst.status==='running'?'ok':''">{{ inst.status }}</span></td>
             <td>{{ shortId(inst.workflow_id) }} @ v{{ inst.workflow_version }}</td>
             <td>{{ (inst.active_labels || []).join(',') || '-' }}</td>
-            <td>{{ inst.roi_state?.open ? '开' : '关' }}</td>
-            <td>{{ inst.scope_open ? '开' : '关' }}</td>
-            <td class="row">
+            <td>
+              <template v-if="isVideoTask(inst)">ROI {{ inst.roi_state?.open ? '开' : '关' }}</template>
+              <template v-else>范围 {{ inst.scope_open ? '开' : '关' }}</template>
+            </td>
+            <td class="row actions">
               <button class="btn secondary" @click="select(inst)">详情</button>
-              <button class="btn ghost" @click="openLabels(inst)">标签</button>
-              <button class="btn ghost" @click="doSetScope(inst, true)">开范围</button>
-              <button class="btn ghost" @click="doSetScope(inst, false)">关范围</button>
-              <button class="btn ghost" @click="openSwitch(inst)">切换</button>
-              <button v-if="inst.status==='running'" class="btn danger" @click="stop(inst.id)">停止</button>
+              <template v-if="inst.status==='running'">
+                <button class="btn ghost" @click="openLabels(inst)">标签</button>
+                <button v-if="isVideoTask(inst)" class="btn ghost" @click="toggleROI(inst)">{{ inst.roi_state?.open ? '关框 (ROI)' : '开框 (ROI)' }}</button>
+                <button v-else class="btn ghost" @click="doSetScope(inst, !inst.scope_open)">{{ inst.scope_open ? '关范围' : '开范围' }}</button>
+                <button class="btn ghost" @click="openSwitch(inst)">切模型/流程</button>
+                <button class="btn danger" @click="stop(inst.id)">停止</button>
+              </template>
             </td>
           </tr>
         </tbody>
@@ -105,9 +109,21 @@
     </ModalDialog>
 
     <ModalDialog :open="labelsOpen" title="设置标签" confirm-text="应用" :saving="saving" @cancel="labelsOpen=false" @confirm="applyLabels">
-      <label>标签（逗号分隔）
-        <input v-model="labelsText" placeholder="人,车" />
+      <div class="label-chips-title">常用标签（点一下选中 / 取消）</div>
+      <div class="label-chips">
+        <button
+          v-for="lb in commonLabels"
+          :key="lb"
+          type="button"
+          class="label-chip"
+          :class="{ on: currentLabels.includes(lb) }"
+          @click="toggleLabel(lb)"
+        >{{ currentLabels.includes(lb) ? '✓ ' : '' }}{{ lb }}</button>
+      </div>
+      <label>标签（逗号分隔，可手动输入其他标签）
+        <input v-model="labelsText" placeholder="例如：人,小汽车,自行车" />
       </label>
+      <p class="muted label-hint">点选常用标签或手动输入，留空恢复流程默认标签</p>
       <p v-if="formError" class="banner error" style="margin-top:12px">{{ formError }}</p>
     </ModalDialog>
 
@@ -166,6 +182,56 @@ const switchOpen = ref(false)
 const actionInst = ref<any | null>(null)
 
 const labelsText = ref('')
+const commonLabels = ['人', '小汽车', '货车', '公交车', '自行车', '电动车/摩托车']
+const currentLabels = computed(() => labelsText.value.split(/[,，]/).map(s => s.trim()).filter(Boolean))
+
+function toggleLabel(lb: string) {
+  const list = [...currentLabels.value]
+  const idx = list.indexOf(lb)
+  if (idx >= 0) list.splice(idx, 1)
+  else list.push(lb)
+  labelsText.value = list.join(',')
+}
+
+// 视频任务：流程里有视频输入 / 检测 / ROI / 标注流节点，或已有 ROI 状态；服务器监控等任务视为非视频任务。
+function isVideoTask(inst: any) {
+  const nodes: any[] = inst?.graph_snapshot?.nodes || []
+  const types = nodes.map(n => String(n?.type || ''))
+  if (types.some(t => t.includes('server') || t === 'monitor_scope')) {
+    if (!types.some(t => t === 'label_detect' || t === 'roi' || t === 'annotated_stream')) return false
+  }
+  if (types.some(t => ['video_in', 'label_detect', 'roi', 'roi_crop', 'annotated_stream'].includes(t))) return true
+  if (inst?.roi_state) return true
+  // 只有通用输入源、没有检测/ROI 节点的任务（如服务器/指标监控）按非视频任务处理
+  return false
+}
+
+async function toggleROI(inst: any) {
+  try {
+    if (inst.roi_state?.open) {
+      await api.closeROI(inst.id)
+      showOk('告警框（ROI）已关闭')
+    } else {
+      const st = inst.roi_state || {}
+      const node = (inst.graph_snapshot?.nodes || []).find((n: any) => n?.type === 'roi')
+      const np = node?.params || {}
+      const body: any = {
+        source: st.source || np.source || 'camera_fixed',
+        box: st.box || np.box || { x: 0, y: 0, width: 1, height: 1 },
+        aspect_ratio: st.aspect_ratio || np.aspect_ratio || '',
+        display_mode: st.display_mode || np.display_mode || '',
+      }
+      if (st.polygon || np.polygon) body.polygon = st.polygon || np.polygon
+      if (st.ref_width) body.ref_width = st.ref_width
+      if (st.ref_height) body.ref_height = st.ref_height
+      await api.openROI(inst.id, body)
+      showOk('告警框（ROI）已打开')
+    }
+    await reload()
+  } catch (e: any) {
+    showErr(e.message || String(e))
+  }
+}
 const startForm = reactive({ workflow_id: '', name: '', device_id: '' })
 const switchKind = ref<'workflow' | 'model' | 'algorithm'>('workflow')
 const switchWf = ref('')
@@ -383,5 +449,15 @@ onMounted(reload)
 
 <style scoped>
 tr.active { background: #eff6ff; }
+.actions { flex-wrap: nowrap; white-space: nowrap; }
+.label-chips-title { font-size: 13px; color: #475569; margin-bottom: 8px; }
+.label-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.label-chip {
+  border: 1px solid #cbd5e1; background: #f8fafc; color: #334155;
+  border-radius: 999px; padding: 5px 14px; font-size: 13px; cursor: pointer;
+}
+.label-chip:hover { border-color: #2563eb; }
+.label-chip.on { background: #2563eb; border-color: #2563eb; color: #fff; }
+.label-hint { font-size: 12px; margin: 8px 0 0; }
 .instance-detail h4 { margin: 12px 0 8px; }
 </style>
