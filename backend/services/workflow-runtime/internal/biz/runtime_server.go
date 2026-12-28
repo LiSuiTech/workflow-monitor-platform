@@ -1,0 +1,292 @@
+package biz
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"workflow-monitor-platform/pkg/domain"
+	"workflow-monitor-platform/pkg/engine"
+	"workflow-monitor-platform/pkg/ports"
+)
+
+func (uc *RuntimeUsecase) startServerWorkers(ctx context.Context, worker *instanceWorker, inst *domain.WorkflowInstance) (int, error) {
+	if uc.adapters.ServerCollector == nil {
+		return 0, nil
+	}
+	started := 0
+	nodes := append(engine.FindNodes(inst.GraphSnapshot, domain.NodeLogMetricIn), engine.FindNodes(inst.GraphSnapshot, domain.NodeInputSource)...)
+	for _, node := range nodes {
+		var paramDeviceID string
+		var paramDeviceIDs []string
+		var items []string
+		var intervalMs int
+		if node.Type == domain.NodeLogMetricIn {
+			params, err := engine.NodeParamsOf[domain.LogMetricInParams](node)
+			if err != nil {
+				return started, fmt.Errorf("server input node %s params: %w", node.ID, err)
+			}
+			paramDeviceID = params.DeviceID
+			paramDeviceIDs = append([]string(nil), params.DeviceIDs...)
+			items = append([]string(nil), params.Items...)
+			intervalMs = params.CollectIntervalMs
+		} else {
+			params, _ := engine.NodeParamsOf[domain.InputSourceParams](node)
+			items = append([]string(nil), params.Items...)
+			intervalMs = params.CollectIntervalMs
+		}
+		items = mergeCollectItems(node, items)
+		items = mergeMetricDetectItems(inst.GraphSnapshot, items)
+		deviceIDs, err := uc.resolveInputDevices(ctx, inst, node, paramDeviceID, paramDeviceIDs)
+		if err != nil {
+			return started, err
+		}
+		filtered := make([]string, 0, len(deviceIDs))
+		for _, id := range deviceIDs {
+			d, e := uc.store.GetDevice(ctx, id)
+			if e != nil {
+				return started, fmt.Errorf("device %s: %w", id, e)
+			}
+			if d.Type == domain.DeviceServer {
+				filtered = append(filtered, id)
+			}
+		}
+		deviceIDs = filtered
+		if node.Type == domain.NodeLogMetricIn && len(deviceIDs) == 0 {
+			return started, fmt.Errorf("server input node %s requires at least one device", node.ID)
+		}
+		if len(deviceIDs) == 0 {
+			continue
+		}
+		interval := time.Duration(intervalMs) * time.Millisecond
+		if interval <= 0 {
+			interval = 5 * time.Second
+		}
+		for _, deviceID := range deviceIDs {
+			if deviceID == "" {
+				return started, fmt.Errorf("server input node %s contains an empty device", node.ID)
+			}
+			if pre, ok := uc.adapters.ServerCollector.(interface {
+				Preflight(context.Context, string) error
+			}); ok {
+				if err := pre.Preflight(ctx, deviceID); err != nil {
+					return started, err
+				}
+			}
+			started++
+			worker.wg.Add(1)
+			go func(deviceID string, items []string, interval time.Duration) {
+				defer worker.wg.Done()
+				ticker := time.NewTicker(interval)
+				defer ticker.Stop()
+				for {
+					uc.collectAndProcessServer(ctx, inst.ID, deviceID, items)
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+					}
+				}
+			}(deviceID, append([]string(nil), items...), interval)
+		}
+	}
+	return started, nil
+}
+
+func (uc *RuntimeUsecase) collectAndProcessServer(ctx context.Context, instanceID, deviceID string, items []string) {
+	sample, err := uc.adapters.ServerCollector.Collect(ctx, deviceID, items)
+	if err != nil {
+		if ctx.Err() == nil {
+			uc.reportError(fmt.Errorf("collect server %s: %w", deviceID, err))
+		}
+		return
+	}
+	_, _, err = uc.ProcessServerSample(ctx, instanceID, deviceID, sample)
+	uc.reportError(err)
+}
+
+// ProcessServerSample evaluates one collected sample through the same RuleGo
+// threshold, monitor-scope and alarm-gate chain used by video frames.
+func (uc *RuntimeUsecase) ProcessServerSample(ctx context.Context, instanceID, deviceID string, sample map[string]any) (domain.FrameResult, []ports.FaultGroup, error) {
+	lock := uc.frameLock(instanceID)
+	lock.Lock()
+	defer lock.Unlock()
+	inst, err := uc.mustRunning(ctx, instanceID)
+	if err != nil {
+		return domain.FrameResult{}, nil, err
+	}
+	if uc.adapters.ServerCollector == nil {
+		return domain.FrameResult{}, nil, fmt.Errorf("server collector adapter is not configured")
+	}
+	metricThresholds, err := serverMetricThresholds(inst.GraphSnapshot)
+	if err != nil {
+		return domain.FrameResult{}, nil, err
+	}
+	detections, err := uc.adapters.ServerCollector.Evaluate(ctx, deviceID, sample, metricThresholds)
+	if err != nil {
+		return domain.FrameResult{}, nil, err
+	}
+	defaults, err := uc.defaultThresholds(ctx)
+	if err != nil {
+		return domain.FrameResult{}, nil, err
+	}
+	now := time.Now().UTC()
+	res, err := uc.scheduler.Process(engine.ProcessFrameInput{
+		Instance: inst, DeviceID: deviceID, FrameID: uuid.NewString(), Timestamp: now,
+		RawDetections: detections, DefaultThresholds: defaults,
+	})
+	if err != nil {
+		return res, nil, err
+	}
+	postErr := uc.saveAndPushAlarms(ctx, inst, res.Alarms, res.Detections, nil)
+	groups, correlateErr := uc.correlateServerAlarms(ctx, inst, res.Alarms, now)
+	return res, groups, errors.Join(postErr, correlateErr)
+}
+
+// serverMetricThresholds 读取服务器指标判断规则。
+// 旧 threshold 节点和没有 direction 的检测节点保持原行为：高于阈值算异常。
+// 指标检测节点可在 per_label.<采集项>.direction 写 below / above。
+func serverMetricThresholds(graph domain.WorkflowGraph) (map[string]domain.MetricRule, error) {
+	thresholds := map[string]domain.MetricRule{}
+	for _, node := range engine.FindNodes(graph, domain.NodeThreshold) {
+		params, err := engine.NodeParamsOf[domain.ThresholdParams](node)
+		if err != nil {
+			return nil, fmt.Errorf("threshold node %s params: %w", node.ID, err)
+		}
+		for label, config := range params.PerLabel {
+			thresholds[label] = domain.MetricRule{Threshold: config.Threshold, Direction: config.Direction}
+		}
+	}
+	for _, node := range engine.FindNodes(graph, domain.NodeLabelDetect) {
+		params, err := engine.NodeParamsOf[domain.LabelDetectParams](node)
+		if err != nil {
+			continue
+		}
+		for label, config := range params.PerLabel {
+			if _, ok := thresholds[label]; !ok {
+				thresholds[label] = domain.MetricRule{Threshold: config.Threshold, Direction: config.Direction}
+			}
+		}
+	}
+	return thresholds, nil
+}
+
+func (uc *RuntimeUsecase) correlateServerAlarms(ctx context.Context, inst *domain.WorkflowInstance, current []domain.AlarmEvent, now time.Time) ([]ports.FaultGroup, error) {
+	if uc.adapters.FaultCorrelator == nil || len(current) == 0 {
+		return nil, nil
+	}
+	currentIDs := make(map[string]struct{}, len(current))
+	for _, event := range current {
+		currentIDs[event.ID] = struct{}{}
+	}
+	recent, err := uc.store.ListAlarms(ctx, inst.ID, 1000)
+	if err != nil {
+		return nil, err
+	}
+	window, useDeps, ok := engine.ResolveFaultCorrelate(inst.GraphSnapshot)
+	if !ok {
+		return nil, nil
+	}
+	cutoff := now.Add(-time.Duration(window) * time.Second)
+	events := make([]domain.AlarmEvent, 0, len(recent))
+	for _, event := range recent {
+		if !event.CreatedAt.Before(cutoff) && !event.CreatedAt.After(now.Add(5*time.Second)) {
+			events = append(events, event)
+		}
+	}
+	correlated, err := uc.adapters.FaultCorrelator.Correlate(ctx, window, useDeps, events)
+	if err != nil {
+		return nil, fmt.Errorf("fault correlate: %w", err)
+	}
+	var groups []ports.FaultGroup
+	for _, group := range correlated {
+		for _, event := range group.Events {
+			if _, ok := currentIDs[event.ID]; ok {
+				groups = append(groups, group)
+				break
+			}
+		}
+	}
+	return groups, nil
+}
+
+// mergeMetricDetectItems 把指标检测节点里配置了阈值的采集项并入采集列表，
+// 否则输入源没有勾选的指标不会被采集，指标检测也就判断不到它。
+// 只合并 Prometheus 指标名形式的键，视频标签（如「人」）不会被当成采集项。
+func mergeMetricDetectItems(graph domain.WorkflowGraph, items []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	nodes := append(engine.FindNodes(graph, domain.NodeLabelDetect), engine.FindNodes(graph, domain.NodeThreshold)...)
+	for _, node := range nodes {
+		raw, ok := node.Params["per_label"].(map[string]any)
+		if !ok {
+			continue
+		}
+		labels := make([]string, 0, len(raw))
+		for label := range raw {
+			labels = append(labels, label)
+		}
+		sort.Strings(labels)
+		for _, label := range labels {
+			label = strings.TrimSpace(label)
+			if label == "" || seen[label] || !metricItemName.MatchString(label) {
+				continue
+			}
+			seen[label] = true
+			out = append(out, label)
+		}
+	}
+	return out
+}
+
+var metricItemName = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
+
+func mergeCollectItems(node domain.WorkflowNode, items []string) []string {
+	raw, ok := node.Params["collect_items"]
+	if !ok || raw == nil {
+		return items
+	}
+	extra := []string{}
+	switch v := raw.(type) {
+	case []string:
+		extra = append(extra, v...)
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				extra = append(extra, s)
+			}
+		}
+	case string:
+		for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '，' }) {
+			extra = append(extra, part)
+		}
+	}
+	if len(extra) == 0 {
+		return items
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(items)+len(extra))
+	for _, item := range append(append([]string{}, items...), extra...) {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
+}

@@ -1,0 +1,583 @@
+package biz
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"workflow-monitor-platform/pkg/contracts"
+	"workflow-monitor-platform/pkg/domain"
+	"workflow-monitor-platform/pkg/engine"
+	"workflow-monitor-platform/pkg/evidence"
+	"workflow-monitor-platform/pkg/nodes/merge"
+	"workflow-monitor-platform/pkg/ports"
+)
+
+type RuntimeAdapters struct {
+	Decoder         ports.VideoDecoder
+	Inference       ports.InferService
+	Annotator       ports.MergeAnnotator
+	Pusher          ports.DataPusher
+	ServerCollector ports.ServerCollector
+	FaultCorrelator ports.FaultCorrelator
+	Evidence        *evidence.Attacher
+	OnError         func(error)
+}
+
+type instanceWorker struct {
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func (uc *RuntimeUsecase) SetAdapters(adapters RuntimeAdapters) error {
+	uc.workerMu.Lock()
+	defer uc.workerMu.Unlock()
+	if len(uc.workers) != 0 {
+		return fmt.Errorf("cannot replace adapters while workflow workers are running")
+	}
+	uc.adapters = adapters
+	return nil
+}
+
+func (uc *RuntimeUsecase) reportError(err error) {
+	if err != nil && uc.adapters.OnError != nil {
+		uc.adapters.OnError(err)
+	}
+}
+
+func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
+	if (uc.adapters.Decoder == nil || uc.adapters.Inference == nil) && uc.adapters.ServerCollector == nil {
+		return nil
+	}
+	uc.stopWorkers(inst.ID)
+	ctx, cancel := context.WithCancel(uc.workerCtx)
+	worker := &instanceWorker{cancel: cancel}
+	uc.workerMu.Lock()
+	uc.workers[inst.ID] = worker
+	uc.mergers[inst.ID] = merge.NewMerger(750*time.Millisecond, 256)
+	uc.workerMu.Unlock()
+
+	started := 0
+	if uc.adapters.Decoder != nil && uc.adapters.Inference != nil {
+		videoNodes := append(engine.FindNodes(inst.GraphSnapshot, domain.NodeVideoIn), engine.FindNodes(inst.GraphSnapshot, domain.NodeInputSource)...)
+		for _, node := range videoNodes {
+			// input_source 也可能绑服务器；视频路径只处理 camera/drone
+			var decodeFPS float64
+			var streamURL string
+			var paramDeviceID string
+			if node.Type == domain.NodeVideoIn {
+				params, err := engine.NodeParamsOf[domain.VideoInParams](node)
+				if err != nil {
+					cancel()
+					return fmt.Errorf("video node %s params: %w", node.ID, err)
+				}
+				decodeFPS = params.DecodeFPS
+				streamURL = params.StreamURL
+				paramDeviceID = params.DeviceID
+			} else {
+				params, err := engine.NodeParamsOf[domain.InputSourceParams](node)
+				if err != nil {
+					params = domain.InputSourceParams{}
+				}
+				decodeFPS = params.DecodeFPS
+			}
+			deviceIDs, err := uc.resolveInputDevices(ctx, inst, node, paramDeviceID, nil)
+			if err != nil {
+				cancel()
+				return err
+			}
+			if decodeFPS <= 0 {
+				decodeFPS = 15
+			}
+			for _, deviceID := range deviceIDs {
+				device, getErr := uc.store.GetDevice(ctx, deviceID)
+				if getErr != nil {
+					cancel()
+					return fmt.Errorf("device %s: %w", deviceID, getErr)
+				}
+				if device.Type == domain.DeviceServer {
+					continue // 服务器由 server workers 处理
+				}
+				urls := []string{}
+				if streamURL != "" {
+					urls = append(urls, streamURL)
+				} else {
+					for _, ch := range device.Channels {
+						if ch.Enabled && ch.SourceType == "video" && ch.Address != "" {
+							urls = append(urls, ch.Address)
+						}
+					}
+					if len(urls) == 0 && device.StreamURL != "" {
+						urls = append(urls, device.StreamURL)
+					}
+				}
+				if len(urls) == 0 {
+					cancel()
+					return fmt.Errorf("input node %s device %s missing stream URL", node.ID, deviceID)
+				}
+				url := urls[0]
+				handle, err := uc.adapters.Decoder.EnsureStream(ctx, deviceID, url, decodeFPS)
+				if err != nil {
+					cancel()
+					return fmt.Errorf("ensure stream for %s: %w", deviceID, err)
+				}
+				frames, err := uc.adapters.Decoder.SubscribeFrames(ctx, handle)
+				if err != nil {
+					_ = uc.adapters.Decoder.CloseStream(context.Background(), handle)
+					cancel()
+					return err
+				}
+				started++
+				worker.wg.Add(1)
+				go func(deviceID, handle string, frames <-chan ports.FrameMeta) {
+					defer worker.wg.Done()
+					defer uc.adapters.Decoder.CloseStream(context.Background(), handle)
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case frame, ok := <-frames:
+							if !ok {
+								return
+							}
+							_, err := uc.ProcessVideoFrame(ctx, inst.ID, deviceID, frame)
+							uc.reportError(err)
+						}
+					}
+				}(deviceID, handle, frames)
+			}
+		}
+	}
+	serverStarted, err := uc.startServerWorkers(ctx, worker, inst)
+	if err != nil {
+		cancel()
+		return err
+	}
+	started += serverStarted
+	if started == 0 {
+		cancel()
+		uc.workerMu.Lock()
+		delete(uc.workers, inst.ID)
+		uc.workerMu.Unlock()
+	}
+	return nil
+}
+
+func (uc *RuntimeUsecase) stopWorkers(instanceID string) {
+	uc.workerMu.Lock()
+	worker := uc.workers[instanceID]
+	delete(uc.workers, instanceID)
+	delete(uc.mergers, instanceID)
+	uc.workerMu.Unlock()
+	if worker != nil {
+		worker.cancel()
+		worker.wg.Wait()
+	}
+	// The instance is no longer receiving frames: finish alarm clips that are
+	// still waiting for video_after_sec of later frames with what arrived.
+	if uc.adapters.Evidence != nil {
+		uc.adapters.Evidence.FlushInstance(instanceID)
+	}
+}
+
+func (uc *RuntimeUsecase) Close() {
+	uc.workerMu.Lock()
+	ids := make([]string, 0, len(uc.workers))
+	for id := range uc.workers {
+		ids = append(ids, id)
+	}
+	uc.workerMu.Unlock()
+	for _, id := range ids {
+		uc.stopWorkers(id)
+	}
+	uc.cancel()
+	if uc.adapters.Evidence != nil {
+		uc.adapters.Evidence.Close()
+	}
+}
+
+func (uc *RuntimeUsecase) frameLock(instanceID string) *sync.Mutex {
+	uc.workerMu.Lock()
+	defer uc.workerMu.Unlock()
+	lock := uc.frameLocks[instanceID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		uc.frameLocks[instanceID] = lock
+	}
+	return lock
+}
+
+type inferOutcome struct {
+	request    ports.InferRequest
+	detections []domain.Detection
+	err        error
+}
+
+// ProcessVideoFrame is the single real-video path into the existing RuleGo
+// scheduler. Tests use the same path as decoder workers; no alarm shortcut is
+// exposed by the inference or push adapters.
+func (uc *RuntimeUsecase) ProcessVideoFrame(ctx context.Context, instanceID, deviceID string, meta ports.FrameMeta) (domain.FrameResult, error) {
+	lock := uc.frameLock(instanceID)
+	lock.Lock()
+	defer lock.Unlock()
+	inst, err := uc.mustRunning(ctx, instanceID)
+	if err != nil {
+		return domain.FrameResult{}, err
+	}
+	if uc.adapters.Inference == nil {
+		return domain.FrameResult{}, fmt.Errorf("inference adapter is not configured")
+	}
+	frameRef, err := ports.FrameRefFromMeta(meta, inst.WorkflowID, uint64(inst.WorkflowVer))
+	if err != nil {
+		return domain.FrameResult{}, err
+	}
+	uc.observeEvidenceFrame(inst, meta)
+	algorithms, err := uc.store.ListAlgorithms(ctx)
+	if err != nil {
+		return domain.FrameResult{}, err
+	}
+	algorithmMap := make(map[string]domain.Algorithm, len(algorithms))
+	for _, algorithm := range algorithms {
+		algorithmMap[algorithm.ID] = algorithm
+	}
+	plans := uc.processor.BuildInferPlan(inst, algorithmMap)
+	if err := validateInferPlans(plans); err != nil {
+		return domain.FrameResult{}, err
+	}
+	for i := range plans {
+		geometry := meta.Geometry
+		plans[i].WorkflowID = inst.WorkflowID
+		plans[i].WorkflowVersion = uint64(inst.WorkflowVer)
+		plans[i].StreamID = meta.StreamID
+		plans[i].FrameID = meta.FrameID
+		plans[i].TimestampMs = meta.TimestampMs
+		plans[i].Width = meta.Width
+		plans[i].Height = meta.Height
+		plans[i].RGB = meta.RGB
+		plans[i].Geometry = &geometry
+	}
+
+	merged, raw, inferErr := uc.inferAndMerge(ctx, frameRef, plans, uc.mergerForInstance(inst.ID))
+	defaults, err := uc.defaultThresholds(ctx)
+	if err != nil {
+		return domain.FrameResult{}, err
+	}
+	res, err := uc.scheduler.Process(engine.ProcessFrameInput{
+		Instance: inst, DeviceID: deviceID, FrameID: meta.FrameID,
+		Timestamp: ports.TimeFromUnixMilli(meta.TimestampMs), FrameWidth: meta.Width, FrameHeight: meta.Height,
+		FrameDisplayMode: frameDisplayMode(meta), RawDetections: raw, DefaultThresholds: defaults,
+	})
+	if err != nil {
+		return res, err
+	}
+	res.Degraded = merged.Degraded
+	res.AlgorithmFailures = merged.Failures
+
+	var postErr error
+	if nodes := engine.FindNodes(inst.GraphSnapshot, domain.NodeAnnotatedStream); len(nodes) > 0 {
+		if uc.adapters.Annotator == nil {
+			if uc.adapters.OnError != nil {
+				uc.adapters.OnError(fmt.Errorf("annotated stream node present but annotator is not configured"))
+			}
+		} else {
+			node := nodes[0]
+			draw := true
+			if v, ok := node.Params["draw_box"].(bool); ok {
+				draw = v
+			}
+			outMeta := meta
+			if stream, ok := node.Params["output_stream"].(string); ok && strings.TrimSpace(stream) != "" {
+				outMeta.StreamID = strings.TrimSpace(stream)
+			}
+			if err := uc.adapters.Annotator.Publish(ctx, outMeta, res.Detections, draw); err != nil {
+				postErr = errors.Join(postErr, fmt.Errorf("publish annotated frame: %w", err))
+			}
+		}
+	}
+	if err := uc.saveAndPushAlarms(ctx, inst, res.Alarms, res.Detections, &meta); err != nil {
+		postErr = errors.Join(postErr, err)
+	}
+	return res, errors.Join(inferErr, postErr)
+}
+
+func validateInferPlans(plans []ports.InferRequest) error {
+	algorithmModels := map[string]string{}
+	for _, plan := range plans {
+		ids := plan.AlgorithmIDs
+		if len(ids) == 0 {
+			ids = []string{plan.ModelID}
+		}
+		for _, id := range ids {
+			if previous, exists := algorithmModels[id]; exists && previous != plan.ModelID {
+				return fmt.Errorf("algorithm %s is bound to multiple models (%s, %s) in one frame; use distinct algorithm IDs", id, previous, plan.ModelID)
+			}
+			algorithmModels[id] = plan.ModelID
+		}
+	}
+	return nil
+}
+
+func (uc *RuntimeUsecase) inferAndMerge(ctx context.Context, frame contracts.FrameRef, plans []ports.InferRequest, merger *merge.Merger) (merge.MergedFrame, []domain.Detection, error) {
+	if len(plans) == 0 {
+		return merge.MergedFrame{}, nil, nil
+	}
+	outcomes := make(chan inferOutcome, len(plans))
+	var wg sync.WaitGroup
+	for _, plan := range plans {
+		plan := plan
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			detections, err := uc.adapters.Inference.Infer(ctx, plan)
+			outcomes <- inferOutcome{request: plan, detections: detections, err: err}
+		}()
+	}
+	wg.Wait()
+	close(outcomes)
+
+	expectedSet := map[string]struct{}{}
+	for _, plan := range plans {
+		ids := plan.AlgorithmIDs
+		if len(ids) == 0 {
+			ids = []string{plan.ModelID}
+		}
+		for _, id := range ids {
+			expectedSet[id] = struct{}{}
+		}
+	}
+	expected := make([]string, 0, len(expectedSet))
+	for id := range expectedSet {
+		expected = append(expected, id)
+	}
+	sort.Strings(expected)
+
+	var merged merge.MergedFrame
+	var ready bool
+	var allErr error
+	for outcome := range outcomes {
+		ids := outcome.request.AlgorithmIDs
+		if len(ids) == 0 {
+			ids = []string{outcome.request.ModelID}
+		}
+		for _, algorithmID := range ids {
+			failure := ""
+			if outcome.err != nil {
+				failure = outcome.err.Error()
+				allErr = errors.Join(allErr, outcome.err)
+			}
+			result := merge.AlgorithmResult{Frame: frame, AlgorithmID: algorithmID, ModelID: outcome.request.ModelID, Detections: outcome.detections, Failure: failure}
+			var err error
+			merged, ready, err = merger.Add(result, expected)
+			if err != nil {
+				return merge.MergedFrame{}, nil, err
+			}
+		}
+	}
+	if !ready {
+		return merge.MergedFrame{}, nil, fmt.Errorf("merged frame %s was not completed", frame.Key())
+	}
+	return merged, merged.Detections, allErr
+}
+
+func (uc *RuntimeUsecase) mergerForInstance(instanceID string) *merge.Merger {
+	uc.workerMu.Lock()
+	defer uc.workerMu.Unlock()
+	merger := uc.mergers[instanceID]
+	if merger == nil {
+		merger = merge.NewMerger(750*time.Millisecond, 256)
+		uc.mergers[instanceID] = merger
+	}
+	return merger
+}
+
+func (uc *RuntimeUsecase) defaultThresholds(ctx context.Context) (map[string]float64, error) {
+	defaults := map[string]float64{}
+	algorithms, err := uc.store.ListAlgorithms(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, algorithm := range algorithms {
+		for label, value := range algorithm.DefaultThresholds {
+			defaults[label] = value
+		}
+	}
+	models, err := uc.store.ListModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, model := range models {
+		for label, value := range model.DefaultThresholds {
+			if _, exists := defaults[label]; !exists {
+				defaults[label] = value
+			}
+		}
+	}
+	return defaults, nil
+}
+
+func (uc *RuntimeUsecase) observeEvidenceFrame(inst *domain.WorkflowInstance, meta ports.FrameMeta) {
+	if uc.adapters.Evidence == nil {
+		return
+	}
+	before, after := 3, 2
+	fps := 15.0
+	for _, node := range engine.FindNodes(inst.GraphSnapshot, domain.NodeDataPush) {
+		params, err := engine.NodeParamsOf[domain.DataPushParams](node)
+		if err != nil {
+			continue
+		}
+		if params.VideoBeforeSec > before {
+			before = params.VideoBeforeSec
+		}
+		if params.VideoAfterSec > after {
+			after = params.VideoAfterSec
+		}
+	}
+	for _, node := range engine.FindNodes(inst.GraphSnapshot, domain.NodeVideoIn) {
+		params, err := engine.NodeParamsOf[domain.VideoInParams](node)
+		if err != nil {
+			continue
+		}
+		if params.DecodeFPS > 0 {
+			fps = params.DecodeFPS
+			break
+		}
+	}
+	uc.adapters.Evidence.ObserveFrame(meta, before, after, fps)
+}
+
+func (uc *RuntimeUsecase) saveAndPushAlarms(ctx context.Context, inst *domain.WorkflowInstance, alarms []domain.AlarmEvent, detections []domain.Detection, meta *ports.FrameMeta) error {
+	var allErr error
+	for i := range alarms {
+		alarm := alarms[i]
+		if alarm.Evidence == nil {
+			alarm.Evidence = map[string]any{}
+		}
+		if meta != nil {
+			alarm.Evidence["frame_id"] = meta.FrameID
+			alarm.Evidence["stream_id"] = meta.StreamID
+			alarm.Evidence["timestamp_ms"] = meta.TimestampMs
+			alarm.Evidence["geometry"] = meta.Geometry
+		}
+		pushNodes := engine.FindNodes(inst.GraphSnapshot, domain.NodeDataPush)
+		var pushParams domain.DataPushParams
+		if len(pushNodes) > 0 {
+			if p, err := engine.NodeParamsOf[domain.DataPushParams](pushNodes[0]); err == nil {
+				pushParams = p
+			}
+		}
+		fps := 15.0
+		for _, node := range engine.FindNodes(inst.GraphSnapshot, domain.NodeVideoIn) {
+			if vp, err := engine.NodeParamsOf[domain.VideoInParams](node); err == nil && vp.DecodeFPS > 0 {
+				fps = vp.DecodeFPS
+				break
+			}
+		}
+		if uc.adapters.Evidence != nil {
+			fields, err := uc.adapters.Evidence.Attach(ctx, evidence.AttachInput{
+				Alarm: alarm, Meta: meta, Detections: detections, Push: pushParams, FPS: fps,
+			})
+			if err != nil {
+				allErr = errors.Join(allErr, fmt.Errorf("evidence attach: %w", err))
+			}
+			for k, v := range fields {
+				alarm.Evidence[k] = v
+			}
+		}
+		if err := uc.store.SaveAlarm(ctx, &alarm); err != nil {
+			allErr = errors.Join(allErr, err)
+			continue
+		}
+		if uc.adapters.Pusher == nil {
+			continue
+		}
+		for _, node := range pushNodes {
+			params, err := engine.NodeParamsOf[domain.DataPushParams](node)
+			if err != nil {
+				allErr = errors.Join(allErr, err)
+				continue
+			}
+			if err := uc.resolvePushTarget(ctx, node, &params); err != nil {
+				if alarm.Evidence == nil {
+					alarm.Evidence = map[string]any{}
+				}
+				alarm.Evidence["push_error"] = err.Error()
+				_ = uc.store.SaveAlarm(ctx, &alarm)
+				allErr = errors.Join(allErr, fmt.Errorf("data push node %s: %w", node.ID, err))
+				continue
+			}
+			if err := uc.adapters.Pusher.Push(ctx, alarm, params); err != nil {
+				if alarm.Evidence == nil {
+					alarm.Evidence = map[string]any{}
+				}
+				alarm.Evidence["push_error"] = err.Error()
+				_ = uc.store.SaveAlarm(ctx, &alarm)
+				allErr = errors.Join(allErr, fmt.Errorf("data push node %s: %w", node.ID, err))
+			}
+		}
+	}
+	return allErr
+}
+
+// frameDisplayMode 只在解码确实改变了画面尺寸时，把几何信息里的适配方式交给 N5。
+// 解码器保留原始宽高时，DisplayMode 只是默认的 letterbox，不能据此改写开框映射。
+func frameDisplayMode(meta ports.FrameMeta) domain.DisplayMode {
+	g := meta.Geometry
+	if g.SourceWidth <= 0 || g.SourceHeight <= 0 {
+		return ""
+	}
+	if g.SourceWidth == meta.Width && g.SourceHeight == meta.Height {
+		return ""
+	}
+	return domain.DisplayMode(g.DisplayMode)
+}
+
+// resolveInputDevices 解析输入节点对应的设备：优先绑定表，其次节点参数里的旧 device_id，再次实例 device_ids。
+func (uc *RuntimeUsecase) resolveInputDevices(ctx context.Context, inst *domain.WorkflowInstance, node domain.WorkflowNode, paramDeviceID string, paramDeviceIDs []string) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id == "" || seen[id] { return }
+		seen[id] = true
+		out = append(out, id)
+	}
+	bindings, err := uc.store.ListWorkflowBindings(ctx, inst.WorkflowID)
+	if err == nil {
+		for _, b := range bindings {
+			if !b.Enabled { continue }
+			if b.NodeID == "" || b.NodeID == node.ID {
+				add(b.DeviceID)
+			}
+		}
+	}
+	add(paramDeviceID)
+	for _, id := range paramDeviceIDs { add(id) }
+	if len(out) == 0 {
+		for _, id := range inst.DeviceIDs { add(id) }
+	}
+	return out, nil
+}
+
+func (uc *RuntimeUsecase) resolvePushTarget(ctx context.Context, node domain.WorkflowNode, params *domain.DataPushParams) error {
+	id, _ := node.Params["push_target_id"].(string)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("未选择推送地址")
+	}
+	target, err := uc.store.GetPushTarget(ctx, id)
+	if err != nil {
+		return fmt.Errorf("推送地址不存在或已删除: %s", id)
+	}
+	if !target.Enabled {
+		return fmt.Errorf("推送地址已停用: %s", target.Name)
+	}
+	if strings.TrimSpace(target.Address) == "" {
+		return fmt.Errorf("推送地址为空: %s", target.Name)
+	}
+	params.Endpoint = target.Address
+	return nil
+}

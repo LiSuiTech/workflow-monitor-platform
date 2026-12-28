@@ -1,0 +1,8 @@
+# 可选 driver: local | postgres
+server:
+  http:
+    addr: 0.0.0.0:8081
+data:
+  driver: local
+  local_dir: ./data/admin-store
+  postgres_dsn: postgres://workflow:workflow@127.0.0.1:5432/workflow?sslmode=disable

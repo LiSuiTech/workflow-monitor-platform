@@ -1,0 +1,10 @@
+# 可选 driver: local | postgres；runtime_state: memory | redis
+server:
+  http:
+    addr: 0.0.0.0:8082
+data:
+  driver: local
+  local_dir: ./data/admin-store
+  postgres_dsn: postgres://workflow:workflow@127.0.0.1:5432/workflow?sslmode=disable
+  runtime_state: memory
+  redis_addr: 127.0.0.1:6379

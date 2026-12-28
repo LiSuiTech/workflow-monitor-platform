@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+package inference.v1;
+
+option go_package = "workflow-monitor-platform/api/gen/inference/v1;inferencev1";
+
+service InferenceService {
+  rpc Infer(InferRequest) returns (InferResponse);
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc WarmModel(WarmModelRequest) returns (ModelInfo);
+}
+
+enum PixelFormat {
+  PIXEL_FORMAT_UNSPECIFIED = 0;
+  PIXEL_FORMAT_RGB24 = 1;
+  PIXEL_FORMAT_BGR24 = 2;
+}
+
+message InferRequest {
+  string request_id = 1;
+  string workflow_id = 2;
+  uint64 workflow_version = 3;
+  string stream_id = 4;
+  uint64 frame_id = 5;
+  int64 timestamp_unix_ms = 6;
+  string model_id = 7;
+  bytes frame_data = 8;
+  PixelFormat pixel_format = 9;
+  int32 width = 10;
+  int32 height = 11;
+  repeated string labels = 12;
+  float confidence_threshold = 13;
+  float iou_threshold = 14;
+}
+
+message InferResponse {
+  string request_id = 1;
+  string model_id = 2;
+  string model_version = 3;
+  string execution_provider = 4;
+  uint64 frame_id = 5;
+  int64 inference_time_ms = 6;
+  repeated Detection detections = 7;
+}
+
+message Detection {
+  string label = 1;
+  float confidence = 2;
+  BoundingBox box = 3;
+  map<string, string> attributes = 4;
+}
+
+// BoundingBox uses normalized XYXY coordinates in the range [0, 1].
+message BoundingBox {
+  float x1 = 1;
+  float y1 = 2;
+  float x2 = 3;
+  float y2 = 4;
+}
+
+message ListModelsRequest {}
+
+message WarmModelRequest {
+  string model_id = 1;
+}
+
+message ModelInfo {
+  string model_id = 1;
+  string version = 2;
+  repeated string labels = 3;
+  string execution_provider = 4;
+  bool loaded = 5;
+}
+
+message ListModelsResponse {
+  repeated ModelInfo models = 1;
+}

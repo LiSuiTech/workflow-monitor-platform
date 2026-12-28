@@ -1,0 +1,15 @@
+{
+  "models": [
+    {
+      "model_id": "yolo-general",
+      "version": "1.0.0",
+      "path": "/models/yolo-general.onnx",
+      "labels": ["person", "car", "truck", "fire"],
+      "input_width": 640,
+      "input_height": 640,
+      "providers": ["CoreMLExecutionProvider", "CPUExecutionProvider"],
+      "strict_providers": false,
+      "max_concurrency": 2
+    }
+  ]
+}
