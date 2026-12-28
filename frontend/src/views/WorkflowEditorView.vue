@@ -122,6 +122,7 @@
         @pointerdown="onCanvasDown"
         @pointermove="onCanvasMove"
         @pointerup="onCanvasUp"
+        @pointercancel="onCanvasCancel"
         @wheel.prevent="onCanvasWheel"
       >
         <div class="wf-viewport" :style="viewportStyle">
@@ -148,7 +149,7 @@
             :key="node.id"
             class="wf-node"
             :class="{ selected: selectedNodeId === node.id }"
-            :style="{ left: node.position.x + 'px', top: node.position.y + 'px', minHeight: node.type === 'multi_rule' ? nodeHeight(node) + 'px' : undefined }"
+            :style="{ left: node.position.x + 'px', top: node.position.y + 'px' }"
             @pointerdown.stop="onNodeDown($event, node)"
             @pointerup="onNodeUp($event, node)"
           >
@@ -185,32 +186,26 @@
 
             <!-- 多规则判断：每条规则一个出口 + 默认出口 -->
             <div v-if="node.type === 'multi_rule'" class="wf-rule-outs">
-              <div v-for="(o, oi) in ruleOutlets(node)" :key="o.handle" class="wf-rule-out" :style="{ top: ruleOutletY(node, oi) + 'px' }">
+              <div v-for="o in ruleOutlets(node)" :key="o.handle" class="wf-rule-out">
                 <span class="wf-rule-out-label">{{ o.label }}</span>
-                <div
-                  class="wf-port right rule"
-                  :class="o.handle === 'default' ? 'gray' : 'green'"
-                  :title="'从「' + o.label + '」出口拖拽连线到下游节点'"
+                <button
+                  type="button"
+                  class="wf-node-plus rule"
+                  :title="'「' + o.label + '」出口：单击选择下游模块；拖到已有节点直接连线，拖到空白处松手后选择模块'"
                   @pointerdown.stop="startConnect($event, node, o.handle)"
-                ></div>
+                  @click.stop="onPlusClick(node, o.handle)"
+                >+</button>
               </div>
             </div>
 
-            <!-- 右侧输出端口 + 快捷串联 + -->
-            <div
-              v-if="portColors(node.type).out && node.type !== 'multi_rule'"
-              class="wf-port right"
-              :class="portColors(node.type).out"
-              title="拖拽连线到下游节点"
-              @pointerdown.stop="startConnect($event, node)"
-            ></div>
+            <!-- 右侧输出：只有一个蓝色 +，单击选择下游模块；拖到已有节点直接连线，拖到空白处松手后选择模块 -->
             <button
-              v-if="!isTerminal(node.type)"
+              v-if="!isTerminal(node.type) && node.type !== 'multi_rule'"
               type="button"
               class="wf-node-plus"
-              title="串联下游节点"
-              @pointerdown.stop
-              @click.stop="openPicker(node.id)"
+              title="单击选择下游模块；拖到已有节点直接连线，拖到空白处松手后选择模块"
+              @pointerdown.stop="startConnect($event, node)"
+              @click.stop="onPlusClick(node)"
             >+</button>
           </div>
         </div>
@@ -509,9 +504,13 @@ function toggleGroup(g: string) {
 const pickerOpen = ref(false)
 const pickerQuery = ref('')
 const chainFromNodeId = ref<string | null>(null)
+const chainFromHandle = ref<string>('')
+const chainDropPos = ref<{ x: number; y: number } | null>(null)
 
-function openPicker(fromId: string | null) {
+function openPicker(fromId: string | null, handle = '', drop: { x: number; y: number } | null = null) {
   chainFromNodeId.value = fromId
+  chainFromHandle.value = handle
+  chainDropPos.value = drop
   pickerQuery.value = ''
   pickerOpen.value = true
 }
@@ -538,17 +537,19 @@ function ruleOutlets(node: WorkflowNode): { handle: string; label: string }[] {
   outs.push({ handle: 'default', label: '默认（都不命中）' })
   return outs
 }
+// 多规则判断的出口按正常文档流排在卡片内部：页脚底部约 109px，出口区上边框 1px + 内边距 6px，
+// 每行 24px，行内端口 top 6px、高 11px，因此第 idx 行端口中心 = 116 + idx*24 + 11.5
+const RULE_OUT_FIRST_CENTER = 127.5
+const RULE_OUT_ROW_H = 24
 function nodeHeight(node: WorkflowNode): number {
   if (node.type !== 'multi_rule') return NODE_H
-  return Math.max(NODE_H, 122 + ruleOutlets(node).length * 24 + 8)
-}
-function ruleOutletY(_node: WorkflowNode, idx: number): number {
-  return 119 + idx * 24
+  // 出口区结束位置 + 底部留白 8px（含下边框）
+  return Math.max(NODE_H, 116 + ruleOutlets(node).length * RULE_OUT_ROW_H + 10)
 }
 function sourcePortY(node: WorkflowNode, handle?: string): number {
   if (node.type === 'multi_rule' && handle) {
     const idx = ruleOutlets(node).findIndex((o) => o.handle === handle)
-    if (idx >= 0) return ruleOutletY(node, idx) + 6
+    if (idx >= 0) return RULE_OUT_FIRST_CENTER + idx * RULE_OUT_ROW_H
   }
   return NODE_H / 2
 }
@@ -620,7 +621,22 @@ function onCanvasMove(ev: PointerEvent) {
   }
 }
 
-function onCanvasUp() {
+function onCanvasUp(ev: PointerEvent) {
+  draggingNode = null
+  isPanning.value = false
+  const from = connectingFrom.value
+  if (!from) return
+  // 落在已有节点上时 onNodeUp 已经处理并清空 connectingFrom；走到这里说明松手在空白处
+  const handle = connectingHandle.value
+  const moved = Math.hypot(ev.clientX - connectStartClient.x, ev.clientY - connectStartClient.y)
+  connectingFrom.value = null
+  connectingLandedOnNode = false
+  if (moved < 5) { connectingFrom.value = null; return } // 单击：交给 click 打开「选择节点」
+  const pt = screenToCanvas(ev.clientX, ev.clientY)
+  openPicker(from.id, handle, { x: pt.x, y: pt.y })
+}
+
+function onCanvasCancel() {
   draggingNode = null
   connectingFrom.value = null
   isPanning.value = false
@@ -646,14 +662,28 @@ function onNodeDown(ev: PointerEvent, node: WorkflowNode) {
 function onNodeUp(_ev: PointerEvent, target: WorkflowNode) {
   if (connectingFrom.value && connectingFrom.value.id !== target.id) {
     tryConnect(connectingFrom.value, target, connectingHandle.value)
+    connectingLandedOnNode = true
+    connectingFrom.value = null
   }
-  connectingFrom.value = null
   draggingNode = null
+}
+
+let connectStartClient = { x: 0, y: 0 }
+let connectingLandedOnNode = false
+
+function onPlusClick(node: WorkflowNode, handle = '') {
+  // 拖到已有节点完成连线后不再弹窗；拖到空白处已在 onCanvasUp 里弹窗
+  if (connectingLandedOnNode) { connectingLandedOnNode = false; connectingFrom.value = null; return }
+  connectingFrom.value = null
+  if (pickerOpen.value && chainFromNodeId.value === node.id) return
+  openPicker(node.id, handle)
 }
 
 function startConnect(ev: PointerEvent, node: WorkflowNode, handle = '') {
   connectingFrom.value = node
   connectingHandle.value = handle
+  connectingLandedOnNode = false
+  connectStartClient = { x: ev.clientX, y: ev.clientY }
   const pt = screenToCanvas(ev.clientX, ev.clientY)
   connectMouse.x = pt.x
   connectMouse.y = pt.y
@@ -700,7 +730,11 @@ function addNodeFromCatalog(item: CatalogItem, fromNodeId: string | null) {
 
   let x = 360
   let y = 180
-  if (fromNode) {
+  if (fromNode && chainDropPos.value) {
+    // 从 + 拖到空白处：新模块放在松手位置附近，左侧输入口对准松手点
+    x = Math.round(chainDropPos.value.x + 6)
+    y = Math.round(chainDropPos.value.y - 50)
+  } else if (fromNode) {
     const siblings = wf.value.graph.edges.filter((e) => e.source === fromNode.id).length
     x = fromNode.position.x + 330
     y = fromNode.position.y + siblings * 150 - (siblings > 0 ? 60 : 0)
@@ -720,8 +754,10 @@ function addNodeFromCatalog(item: CatalogItem, fromNodeId: string | null) {
   }
   wf.value.graph.nodes.push(newNode)
   if (fromNode) {
-    tryConnect(fromNode, newNode, fromNode.type === 'multi_rule' ? 'default' : '')
+    const handle = chainFromHandle.value || (fromNode.type === 'multi_rule' ? 'default' : '')
+    tryConnect(fromNode, newNode, handle)
   }
+  chainDropPos.value = null
   pickerOpen.value = false
   selectedNodeId.value = newNode.id
   selectedEdgeId.value = null
@@ -807,7 +843,7 @@ function fitView() {
   const minX = Math.min(...nodes.map((n) => n.position.x))
   const maxX = Math.max(...nodes.map((n) => n.position.x + NODE_W))
   const minY = Math.min(...nodes.map((n) => n.position.y))
-  const maxY = Math.max(...nodes.map((n) => n.position.y + NODE_H))
+  const maxY = Math.max(...nodes.map((n) => n.position.y + nodeHeight(n)))
   const gw = Math.max(1, maxX - minX)
   const gh = Math.max(1, maxY - minY)
   const padX = 120
@@ -1066,9 +1102,10 @@ onMounted(async () => {
 .wf-rule-out-label { font-size: 11px; color: #334155; background: #f1f5f9; border-radius: 4px; padding: 1px 6px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-port.right.rule { top: 6px; right: -18px; }
 .wf-port.gray { background: #94a3b8; }
-.wf-node-plus { position: absolute; right: -28px; top: 46px; width: 20px; height: 20px; border-radius: 50%; border: 1px solid #bfdbfe; background: #ffffff; color: #2563eb; font-size: 14px; line-height: 1; display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity 0.15s, background 0.15s; box-shadow: 0 2px 6px rgba(37,99,235,0.15); }
-.wf-node:hover .wf-node-plus, .wf-node.selected .wf-node-plus { opacity: 1; }
-.wf-node-plus:hover { background: #2563eb; color: #ffffff; border-color: #2563eb; }
+/* 右侧唯一的蓝色 +：骑在卡片右边缘上，取代原来的绿色输出接点 */
+.wf-node-plus { position: absolute; right: -11px; top: 46px; width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1.5px solid #2563eb; background: #2563eb; color: #ffffff; font-size: 14px; line-height: 1; display: grid; place-items: center; cursor: crosshair; opacity: 1; transition: background 0.15s, box-shadow 0.15s; box-shadow: 0 0 0 2px #ffffff, 0 2px 6px rgba(37,99,235,0.25); z-index: 3; touch-action: none; }
+.wf-node-plus:hover { background: #1d4ed8; border-color: #1d4ed8; box-shadow: 0 0 0 2px #ffffff, 0 0 0 5px rgba(37,99,235,0.18); }
+.wf-rule-out .wf-node-plus.rule { right: -24px; top: 2px; width: 20px; height: 20px; }
 
 /* 左侧浮动「添加节点」组件库面板 */
 .wf-left-panel { position: absolute; top: 54px; left: 16px; bottom: 16px; width: 256px; background: #ffffff; border: 1px solid #eef0f4; border-radius: 14px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08); display: flex; flex-direction: column; z-index: 25; overflow: hidden; }
