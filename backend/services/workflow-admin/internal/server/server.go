@@ -16,7 +16,7 @@ func NewHTTPServer(addr string, h *service.AdminHTTP) *khttp.Server {
 		khttp.Address(addr),
 		khttp.Middleware(recovery.Recovery()),
 		khttp.Filter(func(next http.Handler) http.Handler {
-			return httpserver.CORS(next)
+			return httpserver.CORS(service.PreserveRequestContext(next))
 		}),
 	)
 	h.Register(srv)

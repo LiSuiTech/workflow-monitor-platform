@@ -76,6 +76,7 @@ func (h *AdminHTTP) Register(srv *khttp.Server) {
 	r.DELETE("/api/v1/push-targets/{id}", h.deletePushTarget)
 	r.POST("/api/v1/push-targets/{id}/enable", h.enablePushTarget)
 	r.POST("/api/v1/push-targets/{id}/disable", h.disablePushTarget)
+	r.POST("/api/v1/push-targets/{id}/test", h.testPushTarget)
 
 	r.POST("/api/v1/roi-images", h.uploadROIImage)
 	r.GET("/api/v1/roi-images/{id}", h.getROIImage)

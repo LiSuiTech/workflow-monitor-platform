@@ -41,6 +41,16 @@ async function request<T>(base: string, path: string, init?: RequestInit): Promi
 const admin = (path: string, init?: RequestInit) => request(ADMIN_BASE, path, init)
 const runtime = (path: string, init?: RequestInit) => request(RUNTIME_BASE, path, init)
 
+export interface PushTestResult {
+  ok: boolean
+  status_code: number
+  latency_ms: number
+  url: string
+  sent_payload: Record<string, unknown>
+  response_preview: string
+  error: string
+}
+
 export const api = {
   listModels: () => admin<any[]>('/api/v1/models'),
   createModel: (body: any) => admin('/api/v1/models', { method: 'POST', body: JSON.stringify(body) }),
@@ -89,6 +99,11 @@ export const api = {
   createPushTarget: (body: any) => admin('/api/v1/push-targets', { method: 'POST', body: JSON.stringify(body) }),
   updatePushTarget: (id: string, body: any) => admin(`/api/v1/push-targets/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deletePushTarget: (id: string) => admin(`/api/v1/push-targets/${id}`, { method: 'DELETE' }),
+  testPushTarget: (id: string, message?: string) =>
+    request<PushTestResult>(ADMIN_BASE, '/api/v1/push-targets/' + id + '/test', {
+      method: 'POST',
+      body: JSON.stringify(message === undefined ? {} : { message }),
+    }),
   enablePushTarget: (id: string, on: boolean) => admin(`/api/v1/push-targets/${id}/${on ? 'enable' : 'disable'}`, { method: 'POST', body: '{}' }),
 
   listInstances: () => runtime<any[]>('/api/v1/instances'),
