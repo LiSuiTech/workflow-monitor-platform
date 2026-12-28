@@ -212,9 +212,13 @@
           <option value="file">日志文件</option>
           <option value="journald">systemd journal</option>
           <option value="docker">容器日志</option>
+          <option value="http">HTTP 日志接口</option>
         </select>
       </label>
       <label>日志路径 / 服务名 <input v-model="local.log_path" placeholder="例如 /var/log/app.log" style="min-width:220px" /></label>
+      <p class="muted">相对路径相对于运行环境的日志目录 /var/log/wmp；日志文件需挂载到运行容器内。支持普通文本、JSON 日志与 Docker json-file 格式。</p>
+      <label>回看时间（秒） <input type="number" min="10" v-model.number="local.log_lookback_sec" placeholder="默认 300" /></label>
+      <label>最多返回条数 <input type="number" min="1" v-model.number="local.log_max_lines" placeholder="默认 500" /></label>
       <label>采集间隔 ms <input type="number" min="500" v-model.number="local.collect_interval_ms" /></label>
       <label>关键词（逗号分隔） <input v-model="logKeywordsText" placeholder="例如 timeout, OOM, panic" style="min-width:220px" /></label>
       <label>正则表达式 <input v-model="local.log_regex" placeholder="例如 error|failed" style="min-width:220px" /></label>
@@ -649,7 +653,7 @@
         </select>
       </label>
       <div v-for="(rule, idx) in judgeRules" :key="idx" class="rule-row">
-        <select v-model="rule.field">
+        <select v-model="rule.field" class="rule-field">
           <option v-for="f in paramFieldOptions" :key="f.value" :value="f.value">{{ f.label }}</option>
         </select>
         <select v-model="rule.operator">
@@ -719,6 +723,152 @@
       <label>超时(秒) <input type="number" min="1" v-model.number="local.timeout_sec" /></label>
     </template>
 
+    <template v-else-if="type === 'trend_forecast'">
+      <div class="scope-note"><p><strong>趋势预测</strong>：对指标滑动窗口做线性回归，输出 trend、forecast_value 与到达阈值的 eta_sec；预计在告警提前量内触及阈值时标记异常。</p></div>
+      <label>指标名（留空表示全部指标） <input v-model="local.metric" placeholder="例如 disk_used_pct" /></label>
+      <label>窗口样本数 <input type="number" min="2" v-model.number="local.window_size" /></label>
+      <label>阈值 <input type="number" step="any" v-model.number="local.threshold" /></label>
+      <label>阈值方向
+        <select v-model="local.direction">
+          <option value="above">上升触及上限（above）</option>
+          <option value="below">下降触及下限（below）</option>
+        </select>
+      </label>
+      <label>预测时长（秒） <input type="number" min="1" v-model.number="local.horizon_sec" /></label>
+      <label>告警提前量（秒） <input type="number" min="0" v-model.number="local.alert_within_sec" /></label>
+      <label>采样间隔（秒，0 表示按实际采集时间） <input type="number" min="0" v-model.number="local.sample_interval_sec" /></label>
+    </template>
+
+    <template v-else-if="type === 'log_anomaly'">
+      <div class="scope-note"><p><strong>日志异常识别</strong>：统计命中级别、关键词或正则的日志条数，并与最近基线比较识别突增。</p></div>
+      <div class="full">
+        <strong>异常级别</strong>
+        <div class="collect-grid">
+          <label v-for="lv in ['debug', 'info', 'warn', 'error', 'fatal']" :key="lv" class="collect-item">
+            <input type="checkbox" :checked="(local.levels || []).includes(lv)" @change="toggleListValue('levels', lv, ($event.target as HTMLInputElement).checked)" />
+            <span>{{ lv }}</span>
+          </label>
+        </div>
+      </div>
+      <label>关键词（逗号分隔） <input :value="listText('keywords')" @input="setListText('keywords', ($event.target as HTMLInputElement).value)" placeholder="例如 panic, OOM, timeout" /></label>
+      <label>正则表达式 <input v-model="local.regex" placeholder="例如 failed|refused" /></label>
+      <label>最少异常条数 <input type="number" min="1" v-model.number="local.min_count" /></label>
+      <label>突增倍数（相对基线） <input type="number" min="1" step="0.1" v-model.number="local.surge_ratio" /></label>
+      <label>基线窗口（采集次数） <input type="number" min="1" v-model.number="local.baseline_window" /></label>
+      <label>判定 critical 的异常条数 <input type="number" min="1" v-model.number="local.critical_count" /></label>
+    </template>
+
+    <template v-else-if="type === 'metric_threshold'">
+      <div class="scope-note"><p><strong>指标阈值判断</strong>：逐条规则比较指标值；满足命中方式时标记异常，否则阻断下游。</p></div>
+      <div v-for="(rule, idx) in thresholdRules" :key="idx" class="threshold-rule-row">
+        <input v-model="rule.metric" placeholder="指标名，* 表示全部" />
+        <select v-model="rule.operator">
+          <option v-for="op in ['>', '>=', '<', '<=', '==', '!=']" :key="op" :value="op">{{ op }}</option>
+        </select>
+        <input type="number" step="any" v-model.number="rule.threshold" placeholder="阈值" />
+        <select v-model="rule.severity">
+          <option value="info">info</option>
+          <option value="warning">warning</option>
+          <option value="critical">critical</option>
+        </select>
+        <button class="btn secondary" type="button" @click="thresholdRules.splice(idx, 1)">删除</button>
+      </div>
+      <button class="btn secondary" type="button" @click="thresholdRules.push({ metric: '', operator: '>', threshold: 0, severity: 'warning' })">+ 添加阈值规则</button>
+      <label>命中方式
+        <select v-model="local.match_mode">
+          <option value="any">任意规则命中（any）</option>
+          <option value="all">全部规则命中（all）</option>
+          <option value="count_gte">命中数量达到 N（count_gte）</option>
+        </select>
+      </label>
+      <label v-if="local.match_mode === 'count_gte'">最少命中数量 N <input type="number" min="1" v-model.number="local.min_count" /></label>
+    </template>
+
+    <template v-else-if="type === 'no_data_alert'">
+      <div class="scope-note"><p><strong>无数据告警</strong>：采集为空、采集失败、指标缺失或长时间没有新样本时产生异常。</p></div>
+      <label>检查对象
+        <select v-model="local.source_field">
+          <option value="metrics">指标列表 metrics</option>
+          <option value="logs">日志列表 logs</option>
+        </select>
+      </label>
+      <label>必须存在的指标（逗号分隔） <input :value="listText('expected_metrics')" @input="setListText('expected_metrics', ($event.target as HTMLInputElement).value)" placeholder="例如 up, node_load1" /></label>
+      <label>无新样本超时（秒，0 表示不检查） <input type="number" min="0" v-model.number="local.stale_sec" /></label>
+      <label>告警级别
+        <select v-model="local.severity">
+          <option value="info">info</option>
+          <option value="warning">warning</option>
+          <option value="critical">critical</option>
+        </select>
+      </label>
+    </template>
+
+    <template v-else-if="type === 'silence_window'">
+      <div class="scope-note"><p><strong>静默或维护窗口</strong>：时间段可写 HH:MM（每天重复，支持跨午夜）或 YYYY-MM-DD HH:MM（一次性维护）。</p></div>
+      <label>时区 <input v-model="local.timezone" placeholder="Asia/Shanghai" /></label>
+      <label><input type="checkbox" v-model="local.maintenance" /> 维护标记：开启后始终静默</label>
+      <label><input type="checkbox" v-model="local.suppress" /> 静默期间抑制下游告警</label>
+      <div v-for="(w, idx) in silenceWindows" :key="idx" class="silence-row">
+        <input v-model="w.start" placeholder="开始 02:00" />
+        <input v-model="w.end" placeholder="结束 04:00" />
+        <input :value="(w.weekdays || []).join(',')" @input="w.weekdays = splitList(($event.target as HTMLInputElement).value)" placeholder="星期，如 mon,tue；留空每天" />
+        <input v-model="w.reason" placeholder="原因" />
+        <button class="btn secondary" type="button" @click="silenceWindows.splice(idx, 1)">删除</button>
+      </div>
+      <button class="btn secondary" type="button" @click="silenceWindows.push({ start: '02:00', end: '04:00', weekdays: [], reason: '' })">+ 添加时间段</button>
+    </template>
+
+    <template v-else-if="type === 'severity_map'">
+      <div class="scope-note"><p><strong>告警级别映射</strong>：按顺序匹配规则，第一条命中的规则决定 severity。</p></div>
+      <div v-for="(rule, idx) in severityRules" :key="idx" class="threshold-rule-row">
+        <input v-model="rule.field" placeholder="字段，如 anomaly_score" />
+        <select v-model="rule.operator">
+          <option v-for="op in ['>', '>=', '<', '<=', '==', '!=', 'in', 'contains']" :key="op" :value="op">{{ op }}</option>
+        </select>
+        <input v-model="rule.value" placeholder="比较值" />
+        <select v-model="rule.severity">
+          <option value="info">info</option>
+          <option value="warning">warning</option>
+          <option value="critical">critical</option>
+        </select>
+        <button class="btn secondary" type="button" @click="severityRules.splice(idx, 1)">删除</button>
+      </div>
+      <button class="btn secondary" type="button" @click="severityRules.push({ field: 'anomaly_score', operator: '>=', value: 3, severity: 'warning' })">+ 添加映射规则</button>
+      <label>异常但未命中规则时的默认级别
+        <select v-model="local.default_severity">
+          <option value="">保持原级别</option>
+          <option value="info">info</option>
+          <option value="warning">warning</option>
+          <option value="critical">critical</option>
+        </select>
+      </label>
+    </template>
+
+    <template v-else-if="type === 'alert_recovery'">
+      <div class="scope-note"><p><strong>告警恢复通知</strong>：仅当同一主机从异常恢复为正常时，向地址 POST 一条 event=recovery、status=resolved 的恢复事件。</p></div>
+      <label>恢复通知地址 <input v-model="local.endpoint" placeholder="https://ops.example.com/recovery" style="min-width:240px" /></label>
+      <label>最短异常持续（秒，0 表示不限制） <input type="number" min="0" v-model.number="local.min_firing_sec" /></label>
+      <label>超时(秒) <input type="number" min="1" v-model.number="local.timeout_sec" /></label>
+    </template>
+
+    <template v-else-if="type === 'ticket_output'">
+      <div class="scope-note"><p><strong>工单输出</strong>：向上游异常提交工单 JSON，包含 host、severity、priority、summary、root_cause、metrics。</p></div>
+      <label>工单 / Webhook 地址 <input v-model="local.ticket_url" placeholder="https://ticket.example.com/api/tickets" style="min-width:240px" /></label>
+      <label>工单类型 <input v-model="local.ticket_type" placeholder="incident" /></label>
+      <label>处理人 <input v-model="local.assignee" placeholder="例如 ops" /></label>
+      <label>优先级（留空按级别映射 P1-P4）
+        <select v-model="local.priority">
+          <option value="">按级别自动</option>
+          <option value="P1">P1</option>
+          <option value="P2">P2</option>
+          <option value="P3">P3</option>
+          <option value="P4">P4</option>
+        </select>
+      </label>
+      <label><input type="checkbox" v-model="local.only_when_alarm" /> 仅在上游产生异常时创建工单</label>
+      <label>超时(秒) <input type="number" min="1" v-model.number="local.timeout_sec" /></label>
+    </template>
+
     <template v-else>
       <p class="muted">该节点类型暂用通用键值。</p>
       <textarea :value="JSON.stringify(local, null, 2)" rows="10" style="width:100%; font-family:ui-monospace,monospace"
@@ -748,6 +898,30 @@ const logKeywordsText = computed({
   get: () => Array.isArray(local.log_keywords) ? local.log_keywords.join(', ') : String(local.log_keywords || ''),
   set: (v: string) => { local.log_keywords = v.split(/[,，]/).map(x => x.trim()).filter(Boolean) },
 })
+
+function splitList(v: string): string[] {
+  return v.split(/[,，]/).map(x => x.trim()).filter(Boolean)
+}
+function listText(key: string): string {
+  const v = local[key]
+  return Array.isArray(v) ? v.join(', ') : String(v || '')
+}
+function setListText(key: string, v: string) {
+  local[key] = splitList(v)
+}
+function toggleListValue(key: string, value: string, on: boolean) {
+  const cur = new Set<string>(Array.isArray(local[key]) ? local[key] : [])
+  if (on) cur.add(value); else cur.delete(value)
+  local[key] = [...cur]
+}
+function ensureArray(key: string): any[] {
+  if (!Array.isArray(local[key])) local[key] = []
+  return local[key]
+}
+const thresholdRules = computed<any[]>({ get: () => ensureArray('rules'), set: (v) => { local.rules = v } })
+const severityRules = computed<any[]>({ get: () => ensureArray('rules'), set: (v) => { local.rules = v } })
+const silenceWindows = computed<any[]>({ get: () => ensureArray('windows'), set: (v) => { local.windows = v } })
+
 function toggleLogLevel(lv: string, on: boolean) {
   const cur = new Set<string>(Array.isArray(local.log_levels) ? local.log_levels : [])
   if (on) cur.add(lv); else cur.delete(lv)
@@ -1468,6 +1642,9 @@ function onRawChange(text: string) {
 .threshold-row input { min-width: 0 !important; width: 100%; }
 .inline-check { flex-direction: row !important; align-items: center; gap: 6px; }
 .btn.sm { padding: 4px 8px; font-size: 12px; }
-.rule-row { display: grid; grid-template-columns: 1.3fr 0.7fr 1fr auto; gap: 6px; align-items: center; margin: 6px 0; }
+.rule-row { display: grid; grid-template-columns: minmax(220px, 2.4fr) 64px minmax(80px, 1fr) auto; gap: 6px; align-items: center; margin: 6px 0; }
+.threshold-rule-row { display: grid; grid-template-columns: minmax(110px, 1.4fr) 64px 80px 96px auto; gap: 6px; align-items: center; margin: 6px 0; }
+.silence-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0; }
+.threshold-rule-row input, .threshold-rule-row select, .silence-row input { min-width: 0; width: 100%; box-sizing: border-box; }
 .rule-row select, .rule-row input { min-width: 0; width: 100%; box-sizing: border-box; }
 </style>

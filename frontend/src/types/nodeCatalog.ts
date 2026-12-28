@@ -456,6 +456,103 @@ export const SERVER_CATALOG: CatalogItem[] = [
       timeout_sec: 5,
     }),
   },
+  {
+    key: 'infer_trend_forecast',
+    type: 'trend_forecast',
+    title: '趋势预测',
+    desc: '按滑动窗口线性回归计算指标斜率，预测未来值并估算到达阈值的剩余时间，输出 forecast_value、eta_sec、trend',
+    tab: 'infer',
+    tabLabel: '推理',
+    group: '推理组件',
+    badge: { text: '模型节点', tone: 'blue' },
+    serverOnly: true,
+    defaultParams: () => ({ metric: '', window_size: 12, threshold: 90, direction: 'above', horizon_sec: 3600, alert_within_sec: 3600, sample_interval_sec: 0 }),
+  },
+  {
+    key: 'infer_log_anomaly',
+    type: 'log_anomaly',
+    title: '日志异常识别',
+    desc: '按错误级别、关键词、正则统计异常日志数量，并与历史基线比较识别突增，输出 log_anomaly_count、anomaly_score、severity',
+    tab: 'infer',
+    tabLabel: '推理',
+    group: '推理组件',
+    badge: { text: '模型节点', tone: 'blue' },
+    serverOnly: true,
+    defaultParams: () => ({ levels: ['error', 'fatal'], keywords: [], regex: '', min_count: 1, surge_ratio: 3, baseline_window: 10, critical_count: 10 }),
+  },
+  {
+    key: 'post_metric_threshold',
+    type: 'metric_threshold',
+    title: '指标阈值判断',
+    desc: '按指标名、比较符和阈值判断指标列表，支持任意命中、全部规则命中或命中数量达到 N',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '列表判断',
+    serverOnly: true,
+    defaultParams: () => ({ rules: [{ metric: 'cpu_pct', operator: '>', threshold: 85, severity: 'warning' }], match_mode: 'any', min_count: 1 }),
+  },
+  {
+    key: 'post_no_data_alert',
+    type: 'no_data_alert',
+    title: '无数据告警',
+    desc: '采集结果为空、采集失败、指定指标缺失或超过设定时间没有新样本时判定为异常',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '列表判断',
+    serverOnly: true,
+    defaultParams: () => ({ source_field: 'metrics', expected_metrics: [], stale_sec: 60, severity: 'critical' }),
+  },
+  {
+    key: 'post_silence_window',
+    type: 'silence_window',
+    title: '静默或维护窗口',
+    desc: '在维护时间段、指定星期或维护标记开启时抑制告警，避免计划维护期间误报',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '参数判断',
+    serverOnly: true,
+    defaultParams: () => ({ timezone: 'Asia/Shanghai', maintenance: false, suppress: true, windows: [{ start: '02:00', end: '04:00', weekdays: [], reason: '例行维护' }] }),
+  },
+  {
+    key: 'post_severity_map',
+    type: 'severity_map',
+    title: '告警级别映射',
+    desc: '把异常分、异常类型、命中数量等参数按规则映射为 info / warning / critical 等级别',
+    tab: 'post',
+    tabLabel: '后处理',
+    group: '参数判断',
+    serverOnly: true,
+    defaultParams: () => ({
+      rules: [
+        { field: 'anomaly_score', operator: '>=', value: 5, severity: 'critical' },
+        { field: 'anomaly_type', operator: '==', value: 'no_data', severity: 'critical' },
+        { field: 'is_anomaly', operator: '==', value: true, severity: 'warning' },
+      ],
+      default_severity: 'info',
+    }),
+  },
+  {
+    key: 'output_alert_recovery',
+    type: 'alert_recovery',
+    title: '告警恢复通知',
+    desc: '记录异常状态，当条件从异常恢复为正常时发送恢复事件（event=recovery），不会重复发送告警',
+    tab: 'output',
+    tabLabel: '输出',
+    group: '运维输出',
+    serverOnly: true,
+    defaultParams: () => ({ output_scene: 'server', endpoint: '', timeout_sec: 5, min_firing_sec: 0 }),
+  },
+  {
+    key: 'output_ticket',
+    type: 'ticket_output',
+    title: '工单输出',
+    desc: '向工单系统或 Webhook 提交工单，内容包含主机、级别、优先级、摘要和根因',
+    tab: 'output',
+    tabLabel: '输出',
+    group: '运维输出',
+    serverOnly: true,
+    defaultParams: () => ({ output_scene: 'server', ticket_url: '', ticket_type: 'incident', assignee: '', priority: '', only_when_alarm: true, timeout_sec: 5 }),
+  },
 ]
 
 export function getCatalog(isServerFlow: boolean): CatalogItem[] {
@@ -513,6 +610,14 @@ export function nodeDisplayTitle(node: { type: string; name?: string; params?: R
   if (node.type === 'duration_window') return custom || '持续窗口防抖'
   if (node.type === 'fault_correlate') return custom || '故障关联聚合'
   if (node.type === 'ops_webhook') return custom || '运维回调 / 处置触发'
+  if (node.type === 'trend_forecast') return custom || '趋势预测'
+  if (node.type === 'log_anomaly') return custom || '日志异常识别'
+  if (node.type === 'metric_threshold') return custom || '指标阈值判断'
+  if (node.type === 'no_data_alert') return custom || '无数据告警'
+  if (node.type === 'silence_window') return custom || '静默或维护窗口'
+  if (node.type === 'severity_map') return custom || '告警级别映射'
+  if (node.type === 'alert_recovery') return custom || '告警恢复通知'
+  if (node.type === 'ticket_output') return custom || '工单输出'
   if (node.type === 'annotated_stream') return custom && custom !== '标注直播流' ? custom : '视频编码推流组件'
   return custom || '处理组件'
 }
@@ -584,14 +689,22 @@ export function nodeCategoryMeta(node: { type: string; params?: Record<string, a
     case 'annotated_stream':
       return { cat: '输出', sub: isServerFlow || p.output_scene === 'server' ? '运维输出' : '结果生成', tab: 'output' }
     case 'ops_webhook':
+    case 'alert_recovery':
+    case 'ticket_output':
       return { cat: '输出', sub: '运维输出', tab: 'output' }
     case 'metric_anomaly':
     case 'llm_judge':
+    case 'trend_forecast':
+    case 'log_anomaly':
       return { cat: '推理', sub: '推理组件', tab: 'infer' }
     case 'list_filter':
     case 'duration_window':
+    case 'metric_threshold':
+    case 'no_data_alert':
       return { cat: '后处理', sub: '列表判断', tab: 'post' }
     case 'param_judge':
+    case 'silence_window':
+    case 'severity_map':
       return { cat: '后处理', sub: '参数判断', tab: 'post' }
     case 'fault_correlate':
       return { cat: '后处理', sub: '关联聚合', tab: 'post' }
@@ -605,7 +718,7 @@ export function isInputNodeType(t: string): boolean {
 }
 
 export function isTerminalNodeType(t: string): boolean {
-  return t === 'data_push' || t === 'annotated_stream' || t === 'ops_webhook'
+  return t === 'data_push' || t === 'annotated_stream' || t === 'ops_webhook' || t === 'alert_recovery' || t === 'ticket_output'
 }
 
 // 端口颜色语义：紫蓝色 = 原始视频流/采集流，绿色 = 推理/后处理结构化结果

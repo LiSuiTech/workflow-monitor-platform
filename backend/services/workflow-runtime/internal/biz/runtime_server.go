@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"workflow-monitor-platform/pkg/adapters/kimi"
 	"workflow-monitor-platform/pkg/domain"
 	"workflow-monitor-platform/pkg/engine"
 	"workflow-monitor-platform/pkg/ports"
@@ -63,45 +64,68 @@ func (uc *RuntimeUsecase) startServerWorkers(ctx context.Context, worker *instan
 			return started, fmt.Errorf("server input node %s requires at least one device", node.ID)
 		}
 		if len(deviceIDs) == 0 {
-			continue
+			if toStrParam(node.Params["source_kind"]) == "log_collect" && strings.TrimSpace(toStrParam(node.Params["log_path"])) != "" {
+				deviceIDs = []string{""}
+			} else {
+				continue
+			}
 		}
 		interval := time.Duration(intervalMs) * time.Millisecond
 		if interval <= 0 {
 			interval = 5 * time.Second
 		}
 		for _, deviceID := range deviceIDs {
-			if deviceID == "" {
+			if deviceID == "" && toStrParam(node.Params["source_kind"]) != "log_collect" {
 				return started, fmt.Errorf("server input node %s contains an empty device", node.ID)
 			}
+			req := kimi.ServerCollectRequestFromParams(node.Params, items)
 			if pre, ok := uc.adapters.ServerCollector.(interface {
-				Preflight(context.Context, string) error
+				PreflightRequest(context.Context, string, kimi.ServerCollectRequest) error
 			}); ok {
+				if err := pre.PreflightRequest(ctx, deviceID, req); err != nil {
+					return started, err
+				}
+			} else if pre, ok := uc.adapters.ServerCollector.(interface {
+				Preflight(context.Context, string) error
+			}); ok && req.SourceKind != "log_collect" {
 				if err := pre.Preflight(ctx, deviceID); err != nil {
 					return started, err
 				}
 			}
 			started++
 			worker.wg.Add(1)
-			go func(deviceID string, items []string, interval time.Duration) {
+			go func(deviceID string, req kimi.ServerCollectRequest, interval time.Duration) {
 				defer worker.wg.Done()
 				ticker := time.NewTicker(interval)
 				defer ticker.Stop()
 				for {
-					uc.collectAndProcessServer(ctx, inst.ID, deviceID, items)
+					uc.collectAndProcessServerRequest(ctx, inst.ID, deviceID, req)
 					select {
 					case <-ctx.Done():
 						return
 					case <-ticker.C:
 					}
 				}
-			}(deviceID, append([]string(nil), items...), interval)
+			}(deviceID, req, interval)
 		}
 	}
 	return started, nil
 }
 
 func (uc *RuntimeUsecase) collectAndProcessServer(ctx context.Context, instanceID, deviceID string, items []string) {
-	sample, err := uc.adapters.ServerCollector.Collect(ctx, deviceID, items)
+	uc.collectAndProcessServerRequest(ctx, instanceID, deviceID, kimi.ServerCollectRequest{Items: items, SourceKind: "prometheus"})
+}
+
+func (uc *RuntimeUsecase) collectAndProcessServerRequest(ctx context.Context, instanceID, deviceID string, req kimi.ServerCollectRequest) {
+	var sample map[string]any
+	var err error
+	if c, ok := uc.adapters.ServerCollector.(interface {
+		CollectWithRequest(context.Context, string, kimi.ServerCollectRequest) (map[string]any, error)
+	}); ok {
+		sample, err = c.CollectWithRequest(ctx, deviceID, req)
+	} else {
+		sample, err = uc.adapters.ServerCollector.Collect(ctx, deviceID, req.Items)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			uc.reportError(fmt.Errorf("collect server %s: %w", deviceID, err))
@@ -331,9 +355,14 @@ func serverSampleMetadata(deviceID string, sample map[string]any) map[string]any
 					items = append(items, map[string]any{"metric": k, "key": k, "value": mm[k], "host": host})
 				}
 				meta["metrics"] = items
+				if series := normalizeSeries(sample["metric_series"], host); len(series) > 0 {
+					meta["metrics"] = series
+				}
 			} else {
 				meta["metrics"] = m
 			}
+		} else if series := normalizeSeries(sample["metric_series"], host); len(series) > 0 {
+			meta["metrics"] = series
 		}
 	}
 	if logs, ok := sample["logs"]; ok {
@@ -342,5 +371,38 @@ func serverSampleMetadata(deviceID string, sample map[string]any) map[string]any
 	if src, ok := sample["source"]; ok {
 		meta["source"] = src
 	}
+	for _, k := range []string{"collect_error", "collected_at", "missing", "custom_promql", "custom_promql_results", "custom_promql_series", "log_source", "log_path", "log_scanned", "log_matched"} {
+		if v, ok := sample[k]; ok {
+			meta[k] = v
+		}
+	}
 	return meta
+}
+
+// normalizeSeries 保留 Prometheus 序列（含自定义 PromQL 结果）的标签、查询语句与采样时间。
+func normalizeSeries(v any, host string) []map[string]any {
+	if v == nil {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var items []map[string]any
+	if json.Unmarshal(b, &items) != nil {
+		return nil
+	}
+	for _, it := range items {
+		if h, ok := it["host"].(string); !ok || h == "" {
+			it["host"] = host
+		}
+	}
+	return items
+}
+
+func toStrParam(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
 }

@@ -71,6 +71,14 @@ const (
 	NodeParamJudge      NodeType = "param_judge"      // 模型参数条件判断
 	NodeDurationWindow  NodeType = "duration_window"  // 持续窗口 / 防抖
 	NodeOpsWebhook      NodeType = "ops_webhook"      // 运维回调 / 处置触发
+	NodeTrendForecast   NodeType = "trend_forecast"   // 趋势预测（服务器监控）
+	NodeLogAnomaly      NodeType = "log_anomaly"      // 日志异常识别（服务器监控）
+	NodeMetricThreshold NodeType = "metric_threshold" // 指标阈值判断（服务器监控）
+	NodeNoDataAlert     NodeType = "no_data_alert"    // 无数据告警（服务器监控）
+	NodeSilenceWindow   NodeType = "silence_window"   // 静默或维护窗口（服务器监控）
+	NodeSeverityMap     NodeType = "severity_map"     // 告警级别映射（服务器监控）
+	NodeAlertRecovery   NodeType = "alert_recovery"   // 告警恢复通知（服务器监控）
+	NodeTicketOutput    NodeType = "ticket_output"    // 工单输出（服务器监控）
 )
 
 // Point 归一化坐标，取值 0~1。

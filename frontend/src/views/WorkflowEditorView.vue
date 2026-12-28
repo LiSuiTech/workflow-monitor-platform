@@ -235,7 +235,7 @@
       </aside>
 
       <!-- 右侧浮动「节点配置抽屉」 -->
-      <aside v-else-if="selectedNode" class="wf-right-drawer config" @pointerdown.stop>
+      <aside v-else-if="selectedNode" class="wf-right-drawer config" :class="{ wide: selectedNode.type === 'param_judge' || selectedNode.type === 'metric_threshold' || selectedNode.type === 'severity_map' || selectedNode.type === 'silence_window' }" @pointerdown.stop>
         <div class="wf-drawer-head">
           <span class="wf-drawer-title">{{ displayTitle(selectedNode) }}</span>
           <button class="wf-icon-btn sm" type="button" @click="selectedNodeId = null">×</button>
@@ -1049,6 +1049,7 @@ onMounted(async () => {
 .wf-lib-badge.purple { background: #f3e8ff; color: #7c3aed; }
 
 /* 右侧浮动抽屉（选择节点 & 节点配置） */
+.wf-right-drawer.wide { width: 560px; }
 .wf-right-drawer { position: absolute; top: 54px; right: 16px; bottom: 58px; width: 356px; background: #ffffff; border: 1px solid #eef0f4; border-radius: 14px; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.10); display: flex; flex-direction: column; z-index: 25; overflow: hidden; }
 .wf-drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 12px; border-bottom: 1px solid #f1f3f7; flex-shrink: 0; }
 .wf-drawer-title { font-size: 14px; font-weight: 600; color: #111827; }

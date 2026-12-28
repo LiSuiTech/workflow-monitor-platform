@@ -148,6 +148,22 @@ func mapNodeType(t domain.NodeType) string {
 		return "wm/fault_correlate"
 	case domain.NodeOpsWebhook:
 		return "wm/ops_webhook"
+	case domain.NodeTrendForecast:
+		return "wm/trend_forecast"
+	case domain.NodeLogAnomaly:
+		return "wm/log_anomaly"
+	case domain.NodeMetricThreshold:
+		return "wm/metric_threshold"
+	case domain.NodeNoDataAlert:
+		return "wm/no_data_alert"
+	case domain.NodeSilenceWindow:
+		return "wm/silence_window"
+	case domain.NodeSeverityMap:
+		return "wm/severity_map"
+	case domain.NodeAlertRecovery:
+		return "wm/alert_recovery"
+	case domain.NodeTicketOutput:
+		return "wm/ticket_output"
 	default:
 		return "wm/passthrough"
 	}
