@@ -18,7 +18,7 @@ func (h *RuntimeHTTP) liveStatus(ctx khttp.Context) error {
 
 func (h *RuntimeHTTP) liveSnapshot(ctx khttp.Context) error {
 	annotated := ctx.Query().Get("mode") != "raw"
-	jpeg, err := h.uc.LiveJPEG(pathID(ctx), annotated)
+	jpeg, err := h.uc.LiveJPEGProfile(pathID(ctx), annotated, ctx.Query().Get("profile"))
 	if err != nil {
 		return writeErr(ctx, 404, err)
 	}
@@ -42,32 +42,39 @@ func (h *RuntimeHTTP) liveMJPEG(annotated bool) func(khttp.Context) error {
 		if flusher != nil {
 			flusher.Flush()
 		}
+		reqCtx := ctx.Request().Context()
 		id := pathID(ctx)
-		ticker := time.NewTicker(120 * time.Millisecond)
-		defer ticker.Stop()
+		const minPushGap = 15 * time.Millisecond
+		var lastSeq uint64
+		var lastPush time.Time
 		for {
-			select {
-			case <-ctx.Request().Context().Done():
+			jpeg, seq, err := h.uc.LiveJPEGWaitProfile(reqCtx, id, annotated, ctx.Query().Get("profile"), lastSeq)
+			if err != nil {
 				return nil
-			case <-ticker.C:
-				jpeg, err := h.uc.LiveJPEG(id, annotated)
-				if err != nil {
-					continue
-				}
-				if _, err := fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(jpeg)); err != nil {
-					return nil
-				}
-				if _, err := w.Write(jpeg); err != nil {
-					return nil
-				}
-				if _, err := w.Write([]byte("\r\n")); err != nil {
-					return nil
-				}
-				if flusher != nil {
-					flusher.Flush()
+			}
+			lastSeq = seq
+			if !lastPush.IsZero() {
+				if wait := minPushGap - time.Since(lastPush); wait > 0 {
+					select {
+					case <-reqCtx.Done():
+						return nil
+					case <-time.After(wait):
+					}
 				}
 			}
+			if _, err := fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(jpeg)); err != nil {
+				return nil
+			}
+			if _, err := w.Write(jpeg); err != nil {
+				return nil
+			}
+			if _, err := w.Write([]byte("\r\n")); err != nil {
+				return nil
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			lastPush = time.Now()
 		}
 	}
 }
-

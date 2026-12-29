@@ -9,8 +9,11 @@
     </div>
 
     <div class="card">
-      <div class="filter-bar">
-        <input class="search-box" v-model="filters.q" placeholder="搜索关键词 / 标签 / 实例 / 设备" @keyup.enter="search" />
+      <div class="filter-bar alarm-filter-bar">
+        <div class="search-field">
+          <input class="search-box" v-model="filters.q" placeholder="搜索关键词 / 标签 / 实例 / 设备" />
+          <button v-if="filters.q" type="button" class="search-clear" aria-label="清空关键词" @click="filters.q = ''">×</button>
+        </div>
         <select v-model="filters.device_id">
           <option value="">全部设备</option>
           <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }}</option>
@@ -136,7 +139,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/client'
 import ModalDialog from '../components/ModalDialog.vue'
 import ListPager from '../components/ListPager.vue'
@@ -233,6 +236,14 @@ async function load() {
   }
 }
 function search() { page.value = 1; load() }
+let filterTimer: number | undefined
+watch(
+  () => [filters.q, filters.device_id, filters.workflow_id, filters.push_status, filters.start_time, filters.end_time],
+  () => {
+    if (filterTimer) window.clearTimeout(filterTimer)
+    filterTimer = window.setTimeout(() => search(), 280)
+  },
+)
 function resetFilters() {
   filters.q = ''; filters.device_id = ''; filters.workflow_id = ''; filters.push_status = ''; filters.start_time = ''; filters.end_time = ''
   search()
@@ -279,4 +290,33 @@ onUnmounted(() => { if (timer) window.clearInterval(timer) })
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .det-table tr.triggered td { background: #f5f3ff; }
 .clip { width: 100%; max-height: 360px; background: #000; border-radius: 6px; }
+</style>
+
+<style scoped>
+.alarm-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.alarm-filter-bar .search-field {
+  flex: 1 1 240px;
+  max-width: 320px;
+  min-width: 220px;
+}
+.alarm-filter-bar select {
+  width: auto;
+  min-width: 140px;
+  flex: 0 0 auto;
+}
+.alarm-filter-bar .time-filter { flex: 0 0 auto; }
+.alarm-filter-bar .time-filter input {
+  width: 210px;
+  min-width: 210px;
+}
+.alarm-filter-bar .btn {
+  width: auto;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 </style>

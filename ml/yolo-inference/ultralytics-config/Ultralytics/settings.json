@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "/Volumes/\u6269\u5c55\u76d8/docker/ml/yolo-inference/models/datasets",
+  "weights_dir": "weights",
+  "runs_dir": "runs",
+  "uuid": "bd21e336dc620859bd23e1a50c294b37f5efb0229b21bacddada9cfdd61aad48",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": false
+}

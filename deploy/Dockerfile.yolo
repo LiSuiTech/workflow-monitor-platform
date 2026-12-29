@@ -1,0 +1,21 @@
+FROM python:3.12-slim
+WORKDIR /app
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+  && rm -rf /var/lib/apt/lists/* \
+  && pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      "grpcio>=1.62,<2" \
+      "grpcio-health-checking>=1.62,<2" \
+      "numpy>=1.26,<3" \
+      "onnxruntime>=1.17,<2" \
+      "Pillow>=10,<13" \
+      "protobuf>=4.25,<7"
+COPY ml/yolo-inference/infer-service/src /app/infer-service/src
+COPY ml/yolo-inference/server.py /app/server.py
+COPY ml/yolo-inference/models /app/models
+COPY deploy/models.windows.json /app/models.json
+ENV MODEL_MANIFEST=/app/models.json \
+    GRPC_ADDRESS=0.0.0.0:50051 \
+    PYTHONUNBUFFERED=1
+EXPOSE 50051
+CMD ["python", "/app/server.py"]

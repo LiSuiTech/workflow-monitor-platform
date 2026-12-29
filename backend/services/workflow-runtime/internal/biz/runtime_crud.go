@@ -82,6 +82,56 @@ func (uc *RuntimeUsecase) resolveDevices(ctx context.Context, wfID string, devic
 	return resolved, nil
 }
 
+func (uc *RuntimeUsecase) disabledDeviceReason(ctx context.Context, deviceIDs []string) (string, error) {
+	if len(deviceIDs) == 0 {
+		return "", nil
+	}
+	devs, err := uc.store.ListDevices(ctx)
+	if err != nil {
+		return "", err
+	}
+	byID := map[string]domain.Device{}
+	for _, d := range devs {
+		byID[d.ID] = d
+	}
+	for _, id := range deviceIDs {
+		d, ok := byID[id]
+		if ok && !d.Enabled {
+			name := d.Name
+			if name == "" {
+				name = id
+			}
+			return "设备「" + name + "」已停用，无法启动任务", nil
+		}
+	}
+	return "", nil
+}
+
+// StopInstancesUsingDisabledDevices 在运行时启动时，把设备已停用但仍标记为运行中的任务停掉，不重新拉流。
+func (uc *RuntimeUsecase) StopInstancesUsingDisabledDevices(ctx context.Context) error {
+	items, err := uc.store.ListInstances(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		inst := items[i]
+		if inst.Status != domain.InstanceRunning {
+			continue
+		}
+		reason, err := uc.disabledDeviceReason(ctx, inst.DeviceIDs)
+		if err != nil {
+			return err
+		}
+		if reason == "" {
+			continue
+		}
+		if _, err := uc.StopInstance(ctx, inst.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CreateInstance 新建任务。autoStart 为 true 时创建后立即启动（与原有行为一致）；
 // 为 false 时仅保存为 stopped 状态，不拉流、不推理。
 func (uc *RuntimeUsecase) CreateInstance(ctx context.Context, workflowID string, deviceIDs []string, name string, autoStart bool) (*domain.WorkflowInstance, error) {
@@ -95,6 +145,13 @@ func (uc *RuntimeUsecase) CreateInstance(ctx context.Context, workflowID string,
 	resolvedDevices, err := uc.resolveDevices(ctx, wfID, deviceIDs)
 	if err != nil {
 		return nil, err
+	}
+	if autoStart {
+		if reason, derr := uc.disabledDeviceReason(ctx, resolvedDevices); derr != nil {
+			return nil, derr
+		} else if reason != "" {
+			return nil, fmt.Errorf("%s", reason)
+		}
 	}
 	now := time.Now().UTC()
 	inst := &domain.WorkflowInstance{
@@ -227,6 +284,11 @@ func (uc *RuntimeUsecase) RestartInstance(ctx context.Context, id string) (*doma
 			return nil, derr
 		}
 		inst.DeviceIDs = devs
+	}
+	if reason, derr := uc.disabledDeviceReason(ctx, inst.DeviceIDs); derr != nil {
+		return nil, derr
+	} else if reason != "" {
+		return nil, fmt.Errorf("%s", reason)
 	}
 	now := time.Now().UTC()
 	if inst.StartedAt == nil || (graphChanged && inst.ROIState == nil) {

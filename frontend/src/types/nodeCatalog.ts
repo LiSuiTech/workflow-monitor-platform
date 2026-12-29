@@ -815,7 +815,7 @@ export function nodeCategoryMeta(node: { type: string; params?: Record<string, a
       return { cat: '后处理', sub: '图像处理', tab: 'post' }
     case 'data_push':
     case 'annotated_stream':
-      return { cat: '输出', sub: isServerFlow || p.output_scene === 'server' ? '运维输出' : '结果生成', tab: 'output' }
+      return { cat: '输出', sub: isServerFlow || (node.params || {}).output_scene === 'server' ? '运维输出' : '结果生成', tab: 'output' }
     case 'ops_webhook':
     case 'alert_recovery':
     case 'ticket_output':

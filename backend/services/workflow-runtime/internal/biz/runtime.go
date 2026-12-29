@@ -28,8 +28,12 @@ type RuntimeUsecase struct {
 	workerMu   sync.Mutex
 	workers    map[string]*instanceWorker
 	frameLocks map[string]*sync.Mutex
-	mergers    map[string]*merge.Merger
-	live       *liveHub
+	// reloadLocks serializes stopping/starting an instance's workers (publish
+	// reload, switch workflow, stop). It is never held by frame processing, so
+	// waiting for workers to exit cannot deadlock with a frame waiting on frameLock.
+	reloadLocks map[string]*sync.Mutex
+	mergers     map[string]*merge.Merger
+	live        *liveHub
 }
 
 func NewRuntimeUsecase(store storage.Store, state storage.RuntimeState) *RuntimeUsecase {
@@ -37,7 +41,7 @@ func NewRuntimeUsecase(store storage.Store, state storage.RuntimeState) *Runtime
 	return &RuntimeUsecase{
 		store: store, state: state, scheduler: engine.NewScheduler(), processor: engine.NewFrameProcessor(),
 		workerCtx: ctx, cancel: cancel, workers: map[string]*instanceWorker{},
-		frameLocks: map[string]*sync.Mutex{}, mergers: map[string]*merge.Merger{}, live: newLiveHub(),
+		frameLocks: map[string]*sync.Mutex{}, reloadLocks: map[string]*sync.Mutex{}, mergers: map[string]*merge.Merger{}, live: newLiveHub(),
 	}
 }
 
@@ -63,6 +67,9 @@ func (uc *RuntimeUsecase) StartInstance(ctx context.Context, workflowID string, 
 }
 
 func (uc *RuntimeUsecase) StopInstance(ctx context.Context, id string) (*domain.WorkflowInstance, error) {
+	reload := uc.reloadLock(id)
+	reload.Lock()
+	defer reload.Unlock()
 	uc.stopWorkers(id)
 	inst, err := uc.store.GetInstance(ctx, id)
 	if err != nil {
@@ -137,6 +144,7 @@ func (uc *RuntimeUsecase) OpenROI(ctx context.Context, instanceID string, req ro
 	}
 	_ = uc.state.SetROI(ctx, instanceID, st)
 	engine.ClearAlarmCooldown(instanceID)
+	uc.rememberROIState(inst)
 	return st, nil
 }
 
@@ -157,6 +165,7 @@ func (uc *RuntimeUsecase) CloseROI(ctx context.Context, instanceID string) error
 		return err
 	}
 	engine.ClearAlarmCooldown(instanceID)
+	uc.rememberROIState(inst)
 	return uc.state.SetROI(ctx, instanceID, inst.ROIState)
 }
 
@@ -182,6 +191,9 @@ func (uc *RuntimeUsecase) SwitchWorkflow(ctx context.Context, instanceID, workfl
 	if err != nil {
 		return nil, err
 	}
+	reload := uc.reloadLock(instanceID)
+	reload.Lock()
+	defer reload.Unlock()
 	inst.WorkflowID = wfID
 	inst.WorkflowVer = wfVer
 	inst.GraphSnapshot = cloneGraph(graph)

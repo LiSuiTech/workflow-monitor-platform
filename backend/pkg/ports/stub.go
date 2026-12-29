@@ -78,9 +78,20 @@ func (DefaultModelBatchPlanner) Plan(nodes []InferNodeRef, activeLabels []string
 			algorithmID = modelID
 		}
 		a.algorithms[algorithmID] = struct{}{}
-		labels := activeLabels
-		if len(labels) == 0 {
-			labels = n.Labels
+		// 以检测节点配置的标签为准；任务标签只能在节点已配置的标签内收窄，不能加入节点没配置的标签。
+		labels := n.Labels
+		if len(activeLabels) > 0 {
+			want := map[string]struct{}{}
+			for _, l := range activeLabels {
+				want[l] = struct{}{}
+			}
+			narrowed := make([]string, 0, len(n.Labels))
+			for _, l := range n.Labels {
+				if _, ok := want[l]; ok {
+					narrowed = append(narrowed, l)
+				}
+			}
+			labels = narrowed
 		}
 		for _, l := range labels {
 			a.labels[l] = struct{}{}

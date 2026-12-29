@@ -18,10 +18,12 @@ class ModelSpec:
     providers: tuple[str, ...] = ("CPUExecutionProvider",)
     strict_providers: bool = False
     max_concurrency: int = 1
+    aliases: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, value: dict[str, Any], root: Path) -> ModelSpec:
         labels = tuple(str(item).strip() for item in value["labels"] if str(item).strip())
+        aliases = tuple(str(item).strip() for item in value.get("aliases", []) if str(item).strip())
         if not value.get("model_id") or not value.get("path") or not labels:
             raise ValueError("model_id, path and non-empty labels are required")
         if len(set(labels)) != len(labels):
@@ -44,6 +46,7 @@ class ModelSpec:
             providers=tuple(value.get("providers", ["CPUExecutionProvider"])),
             strict_providers=bool(value.get("strict_providers", False)),
             max_concurrency=concurrency,
+            aliases=aliases,
         )
 
 
@@ -91,6 +94,8 @@ def load_manifest(path: Path) -> tuple[ModelSpec, ...]:
         raise TypeError("model manifest must be a list or an object with a models list")
     models = tuple(ModelSpec.from_dict(item, path.parent) for item in values)
     identifiers = [model.model_id for model in models]
+    for model in models:
+        identifiers.extend(model.aliases)
     if len(set(identifiers)) != len(identifiers):
-        raise ValueError("model_id must be unique")
+        raise ValueError("model_id and alias must be unique")
     return models

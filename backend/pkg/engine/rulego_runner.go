@@ -95,6 +95,8 @@ func (r *RuleChainRunner) Process(in ProcessFrameInput) (domain.FrameResult, Fra
 	if len(in.MonitorServices) > 0 {
 		services = in.MonitorServices
 	}
+	// 先按流程配置限定识别标签和阈值，直播框、实时检测和告警都来自这里的结果。
+	rawDetections := FilterByWorkflowConfig(inst.GraphSnapshot, inst.ActiveLabels, in.RawDetections)
 	payload := FramePayload{
 		InstanceID:        inst.ID,
 		WorkflowID:        inst.WorkflowID,
@@ -104,14 +106,16 @@ func (r *RuleChainRunner) Process(in ProcessFrameInput) (domain.FrameResult, Fra
 		FrameWidth:        in.FrameWidth,
 		FrameHeight:       in.FrameHeight,
 		FrameDisplayMode:  in.FrameDisplayMode,
-		RawDetections:     append([]domain.Detection(nil), in.RawDetections...),
-		Detections:        append([]domain.Detection(nil), in.RawDetections...),
+		RawDetections:     append([]domain.Detection(nil), rawDetections...),
+		Detections:        append([]domain.Detection(nil), rawDetections...),
 		Alarms:            nil,
 		ROIOpen:           inst.ROIState != nil && inst.ROIState.Open,
 		ScopeOpen:         inst.ScopeOpen,
 		MappingOK:         true,
 		ROIState:          inst.ROIState,
 		DefaultThresholds: in.DefaultThresholds,
+		AlgorithmDefaults: in.AlgorithmDefaults,
+		ModelDefaults: in.ModelDefaults,
 		MonitorHosts:      hosts,
 		MonitorServices:   services,
 		ViaRuleGo:         false,
@@ -161,7 +165,8 @@ func (r *RuleChainRunner) Process(in ProcessFrameInput) (domain.FrameResult, Fra
 		InstanceID:      outPayload.InstanceID,
 		WorkflowID:      outPayload.WorkflowID,
 		DeviceID:        outPayload.DeviceID,
-		Detections:      outPayload.Detections,
+		// 尚未返回复判结果的目标仍用于展示（预览画框），但不参与告警。
+			Detections:      FilterVLMPendingForAlarm(outPayload.Detections),
 		ROIOpen:         outPayload.ROIOpen,
 		ScopeOpen:       outPayload.ScopeOpen,
 		ROIBox:          outPayload.ROIBox,

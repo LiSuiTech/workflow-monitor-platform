@@ -116,6 +116,13 @@ func main() {
 	if err := uc.SetAdapters(adapters); err != nil {
 		helper.Fatalf("configure runtime adapters: %v", err)
 	}
+	if err := uc.StopInstancesUsingDisabledDevices(context.Background()); err != nil {
+		helper.Errorf("stop instances on disabled devices: %v", err)
+	}
+	if err := uc.ResumeRunningInstances(context.Background()); err != nil {
+		helper.Errorf("resume running instances: %v", err)
+	}
+	go uc.WatchPublishedWorkflows(context.Background(), 2*time.Second)
 	pushCtx, stopPush := context.WithCancel(context.Background())
 	go func() {
 		if err := dispatcher.Run(pushCtx); err != nil && err != context.Canceled {

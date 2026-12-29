@@ -56,7 +56,7 @@ func NewFFmpegVideoDecoder() *FFmpegVideoDecoder {
 		factory: func(ctx context.Context, cfg media.DecoderConfig) (frameDecoder, error) {
 			return media.StartDecoder(ctx, cfg)
 		},
-		probe: probeVideoDimensions, buffer: 16,
+		probe: probeVideoDimensions, buffer: 1,
 	}
 }
 
@@ -200,11 +200,14 @@ func (m *FFmpegVideoDecoder) readLoop(key string, stream *sharedStream) {
 			select {
 			case ch <- meta:
 			default:
-				// A slow workflow receives the newest frame without blocking every
-				// other subscriber. The dropped frame is never used for an alarm.
-				select {
-				case <-ch:
-				default:
+				// Live preview must stay on the newest frame. Drop every queued
+				// frame for a slow subscriber, then publish the frame just decoded.
+				for dropped := false; !dropped; {
+					select {
+					case <-ch:
+					default:
+						dropped = true
+					}
 				}
 				select {
 				case ch <- meta:

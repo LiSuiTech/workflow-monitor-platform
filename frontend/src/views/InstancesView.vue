@@ -14,13 +14,27 @@
     <div v-if="banner" class="banner" :class="banner.type">{{ banner.text }}</div>
 
     <div class="card">
-      <div class="row" style="margin-bottom:12px">
-        <input class="search-box" v-model="q" placeholder="搜索任务名称 / 流程 / 设备 / ID" />
+      <div class="list-filter-bar">
+        <div class="search-field">
+          <input class="search-box" v-model="q" placeholder="搜索任务名称 / 流程 / 设备 / 算法 / ID" />
+          <button v-if="q" type="button" class="search-clear" aria-label="清空关键词" @click="q = ''">×</button>
+        </div>
+        <select v-model="statusFilter" aria-label="按任务状态筛选">
+          <option value="all">全部状态</option>
+          <option value="running">运行中</option>
+          <option value="stopped">已停止</option>
+          <option value="failed">失败</option>
+        </select>
+        <button v-if="q || statusFilter !== 'all'" type="button" class="btn ghost filter-reset" @click="q = ''; statusFilter = 'all'">重置</button>
         <span class="muted">共 {{ filtered.length }} 条</span>
       </div>
       <div v-if="loadError" class="banner error">{{ loadError }}</div>
       <div v-else-if="!filtered.length" class="empty-state">
-        暂无任务。点击右上角「新建任务」，选择已发布流程和绑定设备后保存或启动。
+        <template v-if="instances.length">
+          没有符合条件的结果。
+          <button type="button" class="btn ghost" @click="q = ''; statusFilter = 'all'">重置</button>
+        </template>
+        <template v-else>暂无任务。点击右上角「新建任务」，选择已发布流程和绑定设备后保存或启动。</template>
       </div>
       <table v-else class="task-table">
         <thead>
@@ -29,7 +43,7 @@
         <tbody>
           <tr v-for="inst in paged" :key="inst.id" :class="{ active: selected?.id === inst.id }">
             <td>{{ inst.name || inst.id.slice(0,8) }}</td>
-            <td><span class="tag" :class="statusClass(inst.status)">{{ inst.status }}</span></td>
+            <td><span class="tag" :class="statusClass(inst.status)">{{ statusLabel(inst.status) }}</span></td>
             <td>{{ workflowLabel(inst) }}</td>
             <td>
               <span v-for="a in algorithmNames(inst)" :key="a" class="algo-pill">{{ a }}</span>
@@ -74,7 +88,7 @@
       <div class="instance-detail">
       <dl class="detail-grid">
         <dt>任务 ID</dt><dd class="muted">{{ selected.id }}</dd>
-        <dt>状态</dt><dd><span class="tag" :class="statusClass(selected.status)">{{ selected.status }}</span></dd>
+        <dt>状态</dt><dd><span class="tag" :class="statusClass(selected.status)">{{ statusLabel(selected.status) }}</span></dd>
         <dt>流程</dt><dd>{{ workflowLabel(selected) }}</dd>
         <dt>使用算法</dt><dd><span v-for="a in algorithmNames(selected)" :key="a" class="algo-pill">{{ a }}</span></dd>
         <dt>对应模型</dt><dd>{{ modelNames(selected).join('、') || '-' }}</dd>
@@ -172,7 +186,7 @@
       <label>标签（逗号分隔，可手动输入其他标签）
         <input v-model="labelsText" placeholder="例如：人,小汽车,自行车" />
       </label>
-      <p class="muted label-hint">点选常用标签或手动输入，留空恢复流程默认标签</p>
+      <p class="muted label-hint">任务标签只能在流程检测节点已配置的标签内收窄，不能加入流程没有配置的标签。留空表示使用流程检测节点配置的全部标签。阈值不在这里设置，请在流程编排的目标检测节点「标签阈值」中配置；没有配置阈值的标签不会输出。</p>
       <p v-if="formError" class="banner error" style="margin-top:12px">{{ formError }}</p>
     </ModalDialog>
 
@@ -217,6 +231,7 @@ const detailOpen = ref(false)
 const alarms = ref<any[]>([])
 const alarmError = ref('')
 const q = ref('')
+const statusFilter = ref('all')
 const loadError = ref('')
 const formError = ref('')
 const banner = ref<{ type: string; text: string } | null>(null)
@@ -333,14 +348,20 @@ function workflowAlgorithmNames(w: any): string[] {
   return algorithmNames({ graph_snapshot: w?.graph, workflow_id: w?.id })
 }
 
+function statusLabel(s: string) {
+  return ({ running: '运行中', stopped: '已停止', failed: '失败' } as Record<string, string>)[s] || s || '-'
+}
+
 const filtered = computed(() => {
   const s = q.value.trim().toLowerCase()
-  if (!s) return instances.value
-  return instances.value.filter(i =>
-    String(i.name || '').toLowerCase().includes(s) || String(i.id || '').toLowerCase().includes(s)
-    || workflowLabel(i).toLowerCase().includes(s)
-    || (i.device_ids || []).some((id: string) => deviceLabel(id).toLowerCase().includes(s))
-  )
+  return instances.value.filter(i => {
+    if (statusFilter.value !== 'all' && i.status !== statusFilter.value) return false
+    if (!s) return true
+    return String(i.name || '').toLowerCase().includes(s) || String(i.id || '').toLowerCase().includes(s)
+      || workflowLabel(i).toLowerCase().includes(s)
+      || (i.device_ids || []).some((id: string) => deviceLabel(id).toLowerCase().includes(s))
+      || algorithmNames(i).some((name: string) => String(name).toLowerCase().includes(s))
+  })
 })
 const pg = usePagination(filtered)
 const { page, pageSize, paged } = pg
@@ -608,7 +629,7 @@ tr.active { background: #eff6ff; }
 .preview-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; }
 .preview-row { display: flex; gap: 12px; align-items: center; padding: 3px 0; font-size: 13px; }
 .preview-label { color: #64748b; min-width: 110px; }
-.device-check { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-weight: normal; }
+.device-check { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; padding: 6px 0; font-weight: normal; text-align: left; }
 .device-check input { width: auto; }
 .detail-grid { display: grid; grid-template-columns: 90px 1fr; gap: 6px 12px; margin: 0 0 8px; font-size: 13px; }
 .detail-grid dt { color: #64748b; }

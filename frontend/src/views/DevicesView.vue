@@ -9,12 +9,33 @@
     </div>
     <div v-if="banner" class="banner" :class="banner.type">{{ banner.text }}</div>
     <div class="card">
-      <div class="row" style="margin-bottom:12px">
-        <input class="search-box" v-model="q" placeholder="搜索名称 / 类型" />
+      <div class="list-filter-bar">
+        <div class="search-field">
+          <input class="search-box" v-model="q" placeholder="搜索名称 / 类型" />
+          <button v-if="q" type="button" class="search-clear" aria-label="清空关键词" @click="q = ''">×</button>
+        </div>
+        <select v-model="typeFilter" aria-label="按设备类型筛选">
+          <option value="all">全部类型</option>
+          <option value="camera">摄像头</option>
+          <option value="drone">无人机</option>
+          <option value="server">服务器</option>
+        </select>
+        <select v-model="enabledFilter" aria-label="按启用状态筛选">
+          <option value="all">全部启用状态</option>
+          <option value="enabled">已启用</option>
+          <option value="disabled">已停用</option>
+        </select>
+        <button v-if="q || typeFilter !== 'all' || enabledFilter !== 'all'" type="button" class="btn ghost filter-reset" @click="resetDeviceFilters">重置</button>
         <span class="muted">共 {{ filtered.length }} 条</span>
       </div>
       <div v-if="loadError" class="banner error">{{ loadError }}</div>
-      <div v-else-if="!filtered.length" class="empty-state">暂无设备。点击「新增设备」登记。</div>
+      <div v-else-if="!filtered.length" class="empty-state">
+        <template v-if="items.length">
+          没有符合条件的结果。
+          <button type="button" class="btn ghost" @click="resetDeviceFilters">重置</button>
+        </template>
+        <template v-else>暂无设备。点击「新增设备」登记。</template>
+      </div>
       <table v-else>
         <thead><tr><th>名称</th><th>类型</th><th>通道摘要</th><th>启用</th><th>操作</th></tr></thead>
         <tbody>
@@ -117,6 +138,8 @@ type ChannelForm = {
 
 const items = ref<any[]>([])
 const q = ref('')
+const typeFilter = ref('all')
+const enabledFilter = ref('all')
 const open = ref(false)
 const editingId = ref('')
 const editing = ref<any | null>(null)
@@ -131,11 +154,22 @@ const legacyHint = ref('')
 
 const filtered = computed(() => {
   const s = q.value.trim().toLowerCase()
-  if (!s) return items.value
-  return items.value.filter(d =>
-    String(d.name || '').toLowerCase().includes(s) || String(d.type || '').toLowerCase().includes(s)
-  )
+  return items.value.filter(d => {
+    if (typeFilter.value !== 'all' && d.type !== typeFilter.value) return false
+    if (enabledFilter.value === 'enabled' && !d.enabled) return false
+    if (enabledFilter.value === 'disabled' && d.enabled) return false
+    if (!s) return true
+    const typeText = typeLabel(d.type)
+    return String(d.name || '').toLowerCase().includes(s)
+      || String(d.type || '').toLowerCase().includes(s)
+      || String(typeText || '').toLowerCase().includes(s)
+  })
 })
+function resetDeviceFilters() {
+  q.value = ''
+  typeFilter.value = 'all'
+  enabledFilter.value = 'all'
+}
 const pg = usePagination(filtered)
 const { page, pageSize, paged } = pg
 

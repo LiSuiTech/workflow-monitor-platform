@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,13 @@ import (
 	"workflow-monitor-platform/pkg/nodes/merge"
 	"workflow-monitor-platform/pkg/ports"
 )
+
+func livePreviewDecodeFPS() float64 {
+	if v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv("LIVE_PREVIEW_FPS")), 64); err == nil && v > 0 {
+		return v
+	}
+	return 25.0
+}
 
 type RuntimeAdapters struct {
 	Decoder         ports.VideoDecoder
@@ -90,9 +99,13 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 				cancel()
 				return err
 			}
-			if decodeFPS <= 0 {
-				decodeFPS = 15
+			inferFPS := decodeFPS
+			if inferFPS <= 0 {
+				inferFPS = 15
 			}
+			// 预览流独立按 25 FPS 解码，不随识别抽帧帧率（decode_fps）降低，
+			// 识别循环内部再按 inferInterval 抽帧送推理。
+			previewFPS := livePreviewDecodeFPS()
 			for _, deviceID := range deviceIDs {
 				device, getErr := uc.store.GetDevice(ctx, deviceID)
 				if getErr != nil {
@@ -120,7 +133,7 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 					return fmt.Errorf("input node %s device %s missing stream URL", node.ID, deviceID)
 				}
 				url := urls[0]
-				handle, err := uc.adapters.Decoder.EnsureStream(ctx, deviceID, url, decodeFPS)
+				handle, err := uc.adapters.Decoder.EnsureStream(ctx, deviceID, url, previewFPS)
 				if err != nil {
 					cancel()
 					return fmt.Errorf("ensure stream for %s: %w", deviceID, err)
@@ -132,10 +145,32 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 					return err
 				}
 				started++
-				worker.wg.Add(1)
-				go func(deviceID, handle string, frames <-chan ports.FrameMeta) {
+				inferCh := make(chan ports.FrameMeta, 1)
+				worker.wg.Add(2)
+				go func(deviceID string, inferCh <-chan ports.FrameMeta) {
 					defer worker.wg.Done()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case frame, ok := <-inferCh:
+							if !ok {
+								return
+							}
+							_, err := uc.ProcessVideoFrame(ctx, inst.ID, deviceID, frame)
+							uc.reportError(err)
+						}
+					}
+				}(deviceID, inferCh)
+				go func(deviceID, handle string, frames <-chan ports.FrameMeta, inferFPS float64) {
+					defer worker.wg.Done()
+					defer close(inferCh)
 					defer uc.adapters.Decoder.CloseStream(context.Background(), handle)
+					var inferInterval time.Duration
+					if inferFPS > 0 {
+						inferInterval = time.Duration(float64(time.Second) / inferFPS)
+					}
+					var lastInfer time.Time
 					for {
 						select {
 						case <-ctx.Done():
@@ -144,11 +179,26 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 							if !ok {
 								return
 							}
-							_, err := uc.ProcessVideoFrame(ctx, inst.ID, deviceID, frame)
-							uc.reportError(err)
+							uc.rememberPreviewFrame(inst, deviceID, frame)
+							now := time.Now()
+							if inferInterval == 0 || lastInfer.IsZero() || now.Sub(lastInfer) >= inferInterval {
+								lastInfer = now
+								select {
+								case inferCh <- frame:
+								default:
+									select {
+									case <-inferCh:
+									default:
+									}
+									select {
+									case inferCh <- frame:
+									default:
+									}
+								}
+							}
 						}
 					}
-				}(deviceID, handle, frames)
+				}(deviceID, handle, frames, inferFPS)
 			}
 		}
 	}
@@ -177,6 +227,7 @@ func (uc *RuntimeUsecase) stopWorkers(instanceID string) {
 		worker.cancel()
 		worker.wg.Wait()
 	}
+	engine.ClearVLMInstanceState(instanceID)
 	// The instance is no longer receiving frames: finish alarm clips that are
 	// still waiting for video_after_sec of later frames with what arrived.
 	if uc.adapters.Evidence != nil {
@@ -198,6 +249,17 @@ func (uc *RuntimeUsecase) Close() {
 	if uc.adapters.Evidence != nil {
 		uc.adapters.Evidence.Close()
 	}
+}
+
+func (uc *RuntimeUsecase) reloadLock(instanceID string) *sync.Mutex {
+	uc.workerMu.Lock()
+	defer uc.workerMu.Unlock()
+	lock := uc.reloadLocks[instanceID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		uc.reloadLocks[instanceID] = lock
+	}
+	return lock
 }
 
 func (uc *RuntimeUsecase) frameLock(instanceID string) *sync.Mutex {
@@ -248,8 +310,10 @@ func (uc *RuntimeUsecase) ProcessVideoFrame(ctx context.Context, instanceID, dev
 	if err := validateInferPlans(plans); err != nil {
 		return domain.FrameResult{}, err
 	}
+	aerial := uc.aerialTileScene(ctx, inst, deviceID)
 	for i := range plans {
 		geometry := meta.Geometry
+		plans[i].AerialTiles = aerial
 		plans[i].WorkflowID = inst.WorkflowID
 		plans[i].WorkflowVersion = uint64(inst.WorkflowVer)
 		plans[i].StreamID = meta.StreamID
@@ -266,10 +330,15 @@ func (uc *RuntimeUsecase) ProcessVideoFrame(ctx context.Context, instanceID, dev
 	if err != nil {
 		return domain.FrameResult{}, err
 	}
+	algorithmDefaults, modelDefaults := uc.thresholdMaps(ctx)
+	if len(engine.FindNodes(inst.GraphSnapshot, domain.NodeVLMVerify)) > 0 {
+		engine.SetVLMFrameImage(inst.ID, deviceID, meta.RGB, meta.Width, meta.Height)
+	}
 	res, err := uc.scheduler.Process(engine.ProcessFrameInput{
 		Instance: inst, DeviceID: deviceID, FrameID: meta.FrameID,
 		Timestamp: ports.TimeFromUnixMilli(meta.TimestampMs), FrameWidth: meta.Width, FrameHeight: meta.Height,
 		FrameDisplayMode: frameDisplayMode(meta), RawDetections: raw, DefaultThresholds: defaults,
+		AlgorithmDefaults: algorithmDefaults, ModelDefaults: modelDefaults,
 	})
 	if err != nil {
 		return res, err
@@ -333,7 +402,7 @@ func (uc *RuntimeUsecase) inferAndMerge(ctx context.Context, frame contracts.Fra
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			detections, err := uc.adapters.Inference.Infer(ctx, plan)
+			detections, err := uc.inferPlan(ctx, plan)
 			outcomes <- inferOutcome{request: plan, detections: detections, err: err}
 		}()
 	}
@@ -393,6 +462,36 @@ func (uc *RuntimeUsecase) mergerForInstance(instanceID string) *merge.Merger {
 		uc.mergers[instanceID] = merger
 	}
 	return merger
+}
+
+func (uc *RuntimeUsecase) thresholdMaps(ctx context.Context) (map[string]map[string]float64, map[string]map[string]float64) {
+	algorithmDefaults := map[string]map[string]float64{}
+	modelDefaults := map[string]map[string]float64{}
+	if algorithms, err := uc.store.ListAlgorithms(ctx); err == nil {
+		for _, algorithm := range algorithms {
+			if len(algorithm.DefaultThresholds) == 0 {
+				continue
+			}
+			cp := map[string]float64{}
+			for k, v := range algorithm.DefaultThresholds {
+				cp[k] = v
+			}
+			algorithmDefaults[algorithm.ID] = cp
+		}
+	}
+	if models, err := uc.store.ListModels(ctx); err == nil {
+		for _, model := range models {
+			if len(model.DefaultThresholds) == 0 {
+				continue
+			}
+			cp := map[string]float64{}
+			for k, v := range model.DefaultThresholds {
+				cp[k] = v
+			}
+			modelDefaults[model.ID] = cp
+		}
+	}
+	return algorithmDefaults, modelDefaults
 }
 
 func (uc *RuntimeUsecase) defaultThresholds(ctx context.Context) (map[string]float64, error) {
@@ -580,7 +679,9 @@ func (uc *RuntimeUsecase) resolveInputDevices(ctx context.Context, inst *domain.
 	out := []string{}
 	seen := map[string]bool{}
 	add := func(id string) {
-		if id == "" || seen[id] { return }
+		if id == "" || seen[id] {
+			return
+		}
 		seen[id] = true
 		out = append(out, id)
 	}
@@ -593,16 +694,22 @@ func (uc *RuntimeUsecase) resolveInputDevices(ctx context.Context, inst *domain.
 	bindings, err := uc.store.ListWorkflowBindings(ctx, inst.WorkflowID)
 	if err == nil {
 		for _, b := range bindings {
-			if !b.Enabled { continue }
+			if !b.Enabled {
+				continue
+			}
 			if b.NodeID == "" || b.NodeID == node.ID {
 				add(b.DeviceID)
 			}
 		}
 	}
 	add(paramDeviceID)
-	for _, id := range paramDeviceIDs { add(id) }
+	for _, id := range paramDeviceIDs {
+		add(id)
+	}
 	if len(out) == 0 {
-		for _, id := range inst.DeviceIDs { add(id) }
+		for _, id := range inst.DeviceIDs {
+			add(id)
+		}
 	}
 	return out, nil
 }

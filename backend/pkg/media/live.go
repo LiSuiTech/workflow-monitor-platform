@@ -21,33 +21,41 @@ import (
 var cjkFontBytes []byte
 
 var (
-	fontOnce sync.Once
-	cjkFace  font.Face
-	fontErr  error
-	// fontMu guards cjkFace: a font.Face is not safe for concurrent use, and
+	fontOnce   sync.Once
+	parsedFont *opentype.Font
+	fontErr    error
+	faceCache  = map[float64]font.Face{}
+	// fontMu guards font faces: a font.Face is not safe for concurrent use, and
 	// several live MJPEG streams plus alarm snapshots render labels in parallel.
 	fontMu sync.Mutex
 )
 
 func loadFace(size float64) (font.Face, error) {
 	fontOnce.Do(func() {
-		parsed, err := opentype.Parse(cjkFontBytes)
-		if err != nil {
-			fontErr = err
-			return
-		}
-		cjkFace, fontErr = opentype.NewFace(parsed, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
+		parsedFont, fontErr = opentype.Parse(cjkFontBytes)
 	})
-	return cjkFace, fontErr
+	if fontErr != nil {
+		return nil, fontErr
+	}
+	fontMu.Lock()
+	defer fontMu.Unlock()
+	if f, ok := faceCache[size]; ok {
+		return f, nil
+	}
+	f, err := opentype.NewFace(parsedFont, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
+	if err == nil {
+		faceCache[size] = f
+	}
+	return f, err
 }
 
 // Category colors keep the same object type the same color across the live
 // view and alarm snapshots.
 var (
-	colorPerson     = color.RGBA{R: 34, G: 197, B: 94, A: 255}   // 行人：绿色
-	colorMotor      = color.RGBA{R: 37, G: 99, B: 235, A: 255}   // 机动车：蓝色
-	colorNonMotor   = color.RGBA{R: 249, G: 115, B: 22, A: 255}  // 非机动车：橙色
-	colorOtherClass = color.RGBA{R: 168, G: 85, B: 247, A: 255}  // 其它类别：紫色
+	colorPerson     = color.RGBA{R: 34, G: 197, B: 94, A: 255}  // 行人：绿色
+	colorMotor      = color.RGBA{R: 37, G: 99, B: 235, A: 255}  // 机动车：蓝色
+	colorNonMotor   = color.RGBA{R: 249, G: 115, B: 22, A: 255} // 非机动车：橙色
+	colorOtherClass = color.RGBA{R: 168, G: 85, B: 247, A: 255} // 其它类别：紫色
 )
 
 var (
@@ -86,7 +94,7 @@ func DrawLabeledDetections(rgb []byte, width, height int, detections []domain.De
 		return fmt.Errorf("RGB buffer does not match frame dimensions")
 	}
 	img := rgbToRGBA(rgb, width, height)
-	drawDetectionBoxes(img, width, height, detections)
+	drawDetectionBoxes(img, width, height, detections, 18)
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
 			o := img.PixOffset(x, y)
@@ -97,19 +105,26 @@ func DrawLabeledDetections(rgb []byte, width, height int, detections []domain.De
 	return nil
 }
 
-func drawDetectionBoxes(img *image.RGBA, width, height int, detections []domain.Detection) {
+func drawDetectionBoxes(img *image.RGBA, width, height int, detections []domain.Detection, fontSize float64) {
+	stroke := 3
+	if fontSize < 16 {
+		stroke = 2
+	}
+	ascent := int(fontSize * 1.1)
+	var placed []image.Rectangle
 	for _, det := range detections {
 		x1 := int(det.BBox.X * float64(width))
 		y1 := int(det.BBox.Y * float64(height))
 		x2 := int((det.BBox.X + det.BBox.Width) * float64(width))
 		y2 := int((det.BBox.Y + det.BBox.Height) * float64(height))
 		c := colorFor(det.Label)
-		strokeRect(img, image.Rect(x1, y1, x2, y2), c, 3)
+		strokeRect(img, image.Rect(x1, y1, x2, y2), c, stroke)
 		label := fmt.Sprintf("%s %.2f", det.Label, det.Confidence)
-		tw := textWidth(label)
-		ty := y1 - 4
-		if ty < 20 {
-			ty = y1 + 20
+		tw := textWidthSize(label, fontSize)
+		origTy := y1 - 4
+		ty := origTy
+		if ty-ascent < 2 {
+			ty = y2 + ascent + 6
 		}
 		lx := x1
 		if lx+tw+8 > width {
@@ -118,24 +133,62 @@ func drawDetectionBoxes(img *image.RGBA, width, height int, detections []domain.
 		if lx < 0 {
 			lx = 0
 		}
-		fillRect(img, image.Rect(lx, ty-18, lx+tw+8, ty+6), c)
-		drawText(img, lx+4, ty, label, color.White)
+		// 相邻小目标标签容易叠在一起：每次跳到所有重叠标签顶部的上方，保证单调上移直至互不重叠。
+		for tries := 0; tries <= len(placed); tries++ {
+			rect := image.Rect(lx, ty-ascent, lx+tw+8, ty+6)
+			topMost := -1
+			for _, prev := range placed {
+				if rect.Overlaps(prev) && (topMost < 0 || prev.Min.Y < topMost) {
+					topMost = prev.Min.Y
+				}
+			}
+			if topMost < 0 {
+				break
+			}
+			ty = topMost - 7
+		}
+		rect := image.Rect(lx, ty-ascent, lx+tw+8, ty+6)
+		placed = append(placed, rect)
+		fillRect(img, rect, c)
+		drawTextSize(img, lx+4, ty, label, color.White, fontSize)
 	}
 }
 
 func rgbToRGBA(rgb []byte, width, height int) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	for y := 0; y < height; y++ {
-		for x := 0; x < width; x++ {
-			i := (y*width + x) * 3
-			o := img.PixOffset(x, y)
-			img.Pix[o] = rgb[i]
-			img.Pix[o+1] = rgb[i+1]
-			img.Pix[o+2] = rgb[i+2]
-			img.Pix[o+3] = 255
-		}
+	dst := img.Pix
+	for i, n := 0, width*height; i < n; i++ {
+		s := i * 3
+		d := i * 4
+		dst[d] = rgb[s]
+		dst[d+1] = rgb[s+1]
+		dst[d+2] = rgb[s+2]
+		dst[d+3] = 255
 	}
 	return img
+}
+
+// scaleRGBToRGBA 一步把 RGB24 缩放到目标尺寸并转成 RGBA，省去先分配全尺寸 RGBA 再缩放的两次像素遍历。
+func scaleRGBToRGBA(src []byte, srcW, srcH, dstW, dstH int) *image.RGBA {
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	xs := make([]int, dstW)
+	for x := 0; x < dstW; x++ {
+		xs[x] = (x * srcW / dstW) * 3
+	}
+	out := dst.Pix
+	for y := 0; y < dstH; y++ {
+		row := (y * srcH / dstH) * srcW * 3
+		drow := y * dst.Stride
+		for x := 0; x < dstW; x++ {
+			s := row + xs[x]
+			d := drow + x*4
+			out[d] = src[s]
+			out[d+1] = src[s+1]
+			out[d+2] = src[s+2]
+			out[d+3] = 255
+		}
+	}
+	return dst
 }
 
 func strokeRect(img *image.RGBA, rect image.Rectangle, c color.RGBA, thickness int) {
@@ -182,7 +235,11 @@ func blendRect(img *image.RGBA, rect image.Rectangle, c color.RGBA, alpha float6
 }
 
 func drawText(img *image.RGBA, x, y int, text string, c color.Color) {
-	face, err := loadFace(18)
+	drawTextSize(img, x, y, text, c, 18)
+}
+
+func drawTextSize(img *image.RGBA, x, y int, text string, c color.Color, size float64) {
+	face, err := loadFace(size)
 	if err != nil || face == nil {
 		return
 	}
@@ -193,7 +250,11 @@ func drawText(img *image.RGBA, x, y int, text string, c color.Color) {
 }
 
 func textWidth(text string) int {
-	face, err := loadFace(18)
+	return textWidthSize(text, 18)
+}
+
+func textWidthSize(text string, size float64) int {
+	face, err := loadFace(size)
 	if err != nil || face == nil {
 		return len([]rune(text)) * 10
 	}
@@ -212,10 +273,53 @@ type LiveOverlay struct {
 
 // EncodeLiveJPEG renders a raw or annotated JPEG for the live monitor.
 func EncodeLiveJPEG(rgb []byte, width, height int, overlay *LiveOverlay) ([]byte, error) {
+	return EncodeLiveJPEGProfile(rgb, width, height, overlay, 80, 0)
+}
+
+// LivePreviewProfile describes one browser preview bitrate tier.
+// MaxWidth 0 keeps the decoded preview resolution.
+type LivePreviewProfile struct {
+	Name     string
+	Quality  int
+	MaxWidth int
+}
+
+func ParseLivePreviewProfile(name string) LivePreviewProfile {
+	switch name {
+	case "original":
+		return LivePreviewProfile{Name: "original", Quality: 92, MaxWidth: 0}
+	case "standard":
+		return LivePreviewProfile{Name: "standard", Quality: 68, MaxWidth: 1280}
+	case "smooth":
+		return LivePreviewProfile{Name: "smooth", Quality: 50, MaxWidth: 854}
+	default:
+		// 高清默认输出 1280 宽（标签与框在缩放后绘制保持清晰），降低 RGBA 管道传输量以保证推流帧率。
+		return LivePreviewProfile{Name: "hd", Quality: 82, MaxWidth: 1280}
+	}
+}
+
+func EncodeLiveJPEGProfile(rgb []byte, width, height int, overlay *LiveOverlay, quality, maxWidth int) ([]byte, error) {
 	if width <= 0 || height <= 0 || len(rgb) != width*height*3 {
 		return nil, fmt.Errorf("RGB buffer does not match frame dimensions")
 	}
-	img := rgbToRGBA(rgb, width, height)
+	if quality <= 0 || quality > 100 {
+		quality = 80
+	}
+	outW, outH := width, height
+	if maxWidth > 0 && width > maxWidth {
+		outH = height * maxWidth / width
+		if outH < 1 {
+			outH = 1
+		}
+		outW = maxWidth
+	}
+	var img *image.RGBA
+	if outW != width || outH != height {
+		img = scaleRGBToRGBA(rgb, width, height, outW, outH)
+	} else {
+		img = rgbToRGBA(rgb, width, height)
+	}
+	width, height = outW, outH
 	if overlay != nil {
 		if overlay.ROIOpen {
 			roiColor := color.RGBA{R: 250, G: 204, B: 21, A: 255}
@@ -242,13 +346,31 @@ func EncodeLiveJPEG(rgb []byte, width, height int, overlay *LiveOverlay) ([]byte
 				drawText(img, 12, 28, "ROI ON", color.White)
 			}
 		}
-		drawDetectionBoxes(img, width, height, overlay.Detections)
+		drawDetectionBoxes(img, width, height, overlay.Detections, 13.5)
 	}
+	if jpg, err := encodeJPEGViaFFmpeg(img.Pix, width, height, quality); err == nil && len(jpg) > 0 {
+		return jpg, nil
+	}
+	var out image.Image = img
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
+	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func scaleRGBA(src *image.RGBA, width, height int) *image.RGBA {
+	dst := image.NewRGBA(image.Rect(0, 0, width, height))
+	sw := src.Bounds().Dx()
+	sh := src.Bounds().Dy()
+	for y := 0; y < height; y++ {
+		sy := y * sh / height
+		for x := 0; x < width; x++ {
+			sx := x * sw / width
+			dst.SetRGBA(x, y, src.RGBAAt(sx, sy))
+		}
+	}
+	return dst
 }
 
 func drawPolygon(img *image.RGBA, poly []domain.Point, width, height int, c color.RGBA) {
@@ -298,4 +420,3 @@ func abs(v int) int {
 	}
 	return v
 }
-

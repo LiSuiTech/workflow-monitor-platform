@@ -102,3 +102,83 @@ func TestWorkflowVersionManagement(t *testing.T) {
 		t.Fatalf("DeleteWorkflowVersion v2 failed: %v", err)
 	}
 }
+
+func TestPublishKeepsDetectThresholdAndVersionSaveDraftsGraphChange(t *testing.T) {
+	ctx := context.Background()
+	st, err := storage.NewLocalStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := NewAdminUsecase(st)
+	graph := domain.WorkflowGraph{
+		Nodes: []domain.WorkflowNode{
+			{ID: "n-input", Type: domain.NodeInputSource, Name: "输入源", Params: map[string]any{"decode_fps": 5}},
+			{ID: "n-detect", Type: domain.NodeLabelDetect, Name: "目标检测", Params: map[string]any{
+				"labels": []string{"人"},
+				"per_label": map[string]any{"人": map[string]any{"threshold": 0.6, "consecutive_frames": 2}},
+			}},
+			{ID: "n-push", Type: domain.NodeDataPush, Name: "事件上报", Params: map[string]any{"content": "both"}},
+		},
+		Edges: []domain.WorkflowEdge{
+			{ID: "e1", Source: "n-input", Target: "n-detect"},
+			{ID: "e2", Source: "n-detect", Target: "n-push"},
+		},
+	}
+	wf, err := uc.SaveWorkflow(ctx, &domain.Workflow{Name: "行人发布", Graph: graph})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := uc.PublishWorkflow(ctx, wf.ID)
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if pub.Status != domain.WorkflowPublished {
+		t.Fatalf("status %s", pub.Status)
+	}
+	for _, n := range pub.Graph.Nodes {
+		if n.Type == domain.NodeThreshold {
+			t.Fatalf("publish inserted threshold node %s", n.ID)
+		}
+	}
+	detect := pub.Graph.Nodes[1]
+	pl, _ := detect.Params["per_label"].(map[string]any)
+	person, _ := pl["人"].(map[string]any)
+	if person["threshold"] != 0.6 {
+		t.Fatalf("threshold changed: %#v", person)
+	}
+
+	pub.Name = "行人发布-改名"
+	renamed, err := uc.SaveWorkflow(ctx, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.Status != domain.WorkflowPublished {
+		t.Fatalf("rename should stay published, got %s", renamed.Status)
+	}
+
+	same, err := uc.CreateWorkflowVersion(ctx, wf.ID, "相同图", "", &graph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = same
+	afterSame, err := uc.GetWorkflow(ctx, wf.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterSame.Status != domain.WorkflowPublished {
+		t.Fatalf("saving unchanged graph should stay published, got %s", afterSame.Status)
+	}
+
+	changed := cloneGraph(graph)
+	changed.Nodes[1].Params["labels"] = []string{"人", "自行车"}
+	if _, err := uc.CreateWorkflowVersion(ctx, wf.ID, "改图", "", &changed); err != nil {
+		t.Fatal(err)
+	}
+	afterChange, err := uc.GetWorkflow(ctx, wf.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterChange.Status != domain.WorkflowDraft {
+		t.Fatalf("saving changed graph should become draft, got %s", afterChange.Status)
+	}
+}

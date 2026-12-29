@@ -18,10 +18,16 @@
         <button class="wf-icon-btn sm" type="button" @click="openVersionModal" title="配置版本管理">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
         </button>
-        <span class="wf-scene-switch" role="group" aria-label="流程场景切换">
-          <button type="button" class="wf-scene-btn" :class="{ active: scene === 'video' }" @click="switchScene('video')">视频视觉</button>
-          <button type="button" class="wf-scene-btn" :class="{ active: scene === 'server' }" @click="switchScene('server')">服务器监控</button>
+        <span class="wf-scene-switch" role="group" aria-label="流程设备类型">
+          <button type="button" class="wf-scene-btn" :class="{ active: wf.device_type === 'camera' }" @click="selectDeviceType('camera')">摄像头</button>
+          <button type="button" class="wf-scene-btn" :class="{ active: wf.device_type === 'drone' }" @click="selectDeviceType('drone')">无人机</button>
+          <button type="button" class="wf-scene-btn" :class="{ active: wf.device_type === 'server' }" @click="selectDeviceType('server')">服务器</button>
         </span>
+        <span v-if="!wf.device_type" class="wf-unset-pill" title="请点击左侧按钮指定该流程面向的设备类型">未指定类型</span>
+        <button type="button" class="wf-bind-pill" :class="{ bound: editorBindings.length > 0 }" @click="openEditorBind" :title="editorBindTooltip">
+          <span v-if="editorBindings.length">已绑定 {{ editorBindings.length }} 台 · {{ editorBindSummary }}</span>
+          <span v-else>+ 绑定设备</span>
+        </button>
       </div>
       <div class="wf-topbar-right">
         <span v-if="toast" class="wf-toast" :class="toastKind">{{ toast }}</span>
@@ -360,6 +366,37 @@
         </div>
       </div>
     </div>
+    <!-- 快捷绑定设备弹窗 -->
+    <div v-if="editorBindOpen" class="wf-modal-mask" @click.self="editorBindOpen = false">
+      <div class="wf-modal">
+        <div class="wf-modal-head">
+          <span>管理流程绑定设备 · {{ deviceTypeLabel }}</span>
+          <button class="wf-icon-btn sm" type="button" @click="editorBindOpen = false">×</button>
+        </div>
+        <div class="wf-modal-body">
+          <p class="wf-bind-hint">通用流程不写死具体设备，通过中间表按设备类型绑定多台设备形成监控组合。</p>
+          <div v-if="!editorBindCandidates.length" class="wf-empty-hint">
+            当前没有匹配「{{ deviceTypeLabel }}」的设备，请先到设备管理页添加。
+          </div>
+          <label
+            v-for="d in editorBindCandidates"
+            :key="d.id"
+            class="wf-bind-row"
+            :class="{ on: editorBindSelected.includes(d.id) }"
+          >
+            <input type="checkbox" :value="d.id" v-model="editorBindSelected" />
+            <span>{{ d.name }}</span>
+            <span class="wf-bind-type">{{ d.type === 'camera' ? '摄像头' : d.type === 'drone' ? '无人机' : '服务器' }}</span>
+          </label>
+          <div class="wf-bind-footer">
+            <button type="button" class="wf-btn-ghost" @click="editorBindOpen = false">取消</button>
+            <button type="button" class="wf-btn-primary" :disabled="editorBindSaving" @click="saveEditorBindings">
+              {{ editorBindSaving ? '保存中…' : '保存绑定' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -436,14 +473,78 @@ function switchScene(next: 'video' | 'server') {
   selectedNodeId.value = null
   activeLibTab.value = 'input'
 }
+function selectDeviceType(next: 'camera' | 'drone' | 'server') {
+  wf.value.device_type = next
+  switchScene(next === 'server' ? 'server' : 'video')
+}
+
 const deviceTypeLabel = computed(() => {
   switch (wf.value.device_type) {
-    case 'server': return '服务器流程'
-    case 'camera': return '摄像头流程'
-    case 'drone': return '无人机流程'
-    default: return '通用视频流程'
+    case 'server': return '服务器'
+    case 'camera': return '摄像头'
+    case 'drone': return '无人机'
+    default: return '未指定类型'
   }
 })
+
+const editorBindings = ref<any[]>([])
+const editorDevices = ref<any[]>([])
+const editorBindOpen = ref(false)
+const editorBindSelected = ref<string[]>([])
+const editorBindSaving = ref(false)
+
+const editorBindSummary = computed(() => {
+  if (!editorBindings.value.length) return ''
+  const first = editorBindings.value[0]
+  const name = first.device_name || editorDevices.value.find((d: any) => d.id === first.device_id)?.name || first.device_id?.slice(0, 8) || ''
+  return editorBindings.value.length > 1 ? name + ' 等' : name
+})
+const editorBindTooltip = computed(() => {
+  if (!editorBindings.value.length) return '点击为该流程绑定同类型设备'
+  const names = editorBindings.value.map((b: any) => b.device_name || editorDevices.value.find((d: any) => d.id === b.device_id)?.name || b.device_id?.slice(0, 8))
+  return '已绑定设备组合：' + names.join('、') + '（点击管理）'
+})
+const editorBindCandidates = computed(() => {
+  const dt = wf.value.device_type || ''
+  const boundSet = new Set(editorBindings.value.map((b: any) => b.device_id))
+  return editorDevices.value.filter((d: any) => !dt || d.type === dt || boundSet.has(d.id))
+})
+
+async function loadEditorBindings() {
+  try {
+    const [bList, dList] = await Promise.all([api.listWorkflowBindings(props.id), api.listDevices()])
+    editorBindings.value = Array.isArray(bList) ? bList : []
+    editorDevices.value = Array.isArray(dList) ? dList : []
+  } catch { /* ignore */ }
+}
+
+async function openEditorBind() {
+  await loadEditorBindings()
+  editorBindSelected.value = editorBindings.value.map((b: any) => b.device_id)
+  editorBindOpen.value = true
+}
+
+async function saveEditorBindings() {
+  editorBindSaving.value = true
+  try {
+    const want = new Set(editorBindSelected.value)
+    const current = await api.listWorkflowBindings(props.id)
+    for (const b of current) {
+      if (!want.has(b.device_id)) await api.deleteWorkflowBinding(b.id)
+    }
+    const have = new Set(current.map((b: any) => b.device_id))
+    for (const id of editorBindSelected.value) {
+      if (!have.has(id)) await api.createWorkflowBinding(props.id, { device_id: id, enabled: true })
+    }
+    await loadEditorBindings()
+    editorBindOpen.value = false
+    showToast('绑定设备已更新', 'ok')
+  } catch (e: any) {
+    showToast(e?.message || '绑定保存失败', 'err')
+  } finally {
+    editorBindSaving.value = false
+  }
+}
 
 // 视图与网格
 const showGrid = ref(true)
@@ -877,7 +978,7 @@ async function publishFlow() {
     await api.saveWorkflow(wf.value)
     const out = await api.publishWorkflow(props.id)
     wf.value = out
-    await loadVersions()
+    await Promise.all([loadVersions(), loadEditorBindings()])
     showToast('流程已发布')
   } catch (e: any) {
     showToast(e?.message || '发布失败', 'err')
@@ -1025,7 +1126,7 @@ onMounted(async () => {
       if (!n.params) n.params = {}
     }
     wf.value = data
-    await loadVersions()
+    await Promise.all([loadVersions(), loadEditorBindings()])
     requestAnimationFrame(() => fitView())
   } catch (e: any) {
     showToast(e?.message || '流程加载失败', 'err')
@@ -1210,4 +1311,20 @@ onMounted(async () => {
 .wf-scene-switch { display: inline-flex; margin-left: 8px; padding: 2px; border-radius: 8px; background: #eef2ff; border: 1px solid #dbeafe; }
 .wf-scene-btn { border: none; background: transparent; color: #475569; font-size: 12px; padding: 3px 10px; border-radius: 6px; cursor: pointer; }
 .wf-scene-btn.active { background: #2563eb; color: #fff; font-weight: 600; }
+</style>
+
+<style scoped>
+.wf-unset-pill { font-size: 11px; color: #b45309; background: #fffbeb; border: 1px dashed #fcd34d; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.wf-bind-pill { font-size: 11.5px; color: #475569; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 999px; padding: 3px 10px; cursor: pointer; white-space: nowrap; transition: all 0.15s ease; }
+.wf-bind-pill:hover { border-color: #3b82f6; color: #1d4ed8; background: #eff6ff; }
+.wf-bind-pill.bound { color: #1d4ed8; background: #eff6ff; border-color: #bfdbfe; font-weight: 500; }
+.wf-bind-hint { font-size: 12.5px; color: #64748b; margin: 0 0 12px; }
+.wf-bind-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 6px; font-size: 13px; cursor: pointer; }
+.wf-bind-row.on { background: #eff6ff; border-color: #93c5fd; }
+.wf-bind-row input { width: auto; min-width: auto; }
+.wf-bind-type { margin-left: auto; font-size: 11.5px; color: #64748b; }
+.wf-bind-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e8f0; }
+.wf-btn-ghost { background: #fff; border: 1px solid #cbd5e1; color: #334155; border-radius: 8px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
+.wf-btn-primary { background: #2563eb; border: 0; color: #fff; border-radius: 8px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
+.wf-btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
 </style>

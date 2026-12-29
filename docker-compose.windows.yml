@@ -1,0 +1,93 @@
+services:
+  minio:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.minio
+    image: wmp-minio:local
+    env_file:
+      - ./minio.env
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    ports:
+      - "18554:8554"
+      - "18888:8888"
+
+  yolo-inference:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.yolo
+    ports:
+      - "50051:50051"
+    restart: unless-stopped
+
+  stream-publisher:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.stream-publisher
+    volumes:
+      - ./testdata/videos:/videos:ro
+    environment:
+      MEDIAMTX_HOST: mediamtx
+    depends_on:
+      - mediamtx
+    restart: unless-stopped
+
+  workflow-admin:
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: workflow-evidence
+      MINIO_USE_SSL: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  workflow-runtime:
+    environment:
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: workflow-evidence
+      MINIO_USE_SSL: "false"
+      # 默认连 Windows 本机 DirectML GPU 推理服务（scripts/start-yolo-gpu.ps1 启动）；
+      # 如需切回容器内 CPU 推理，设 INFERENCE_GRPC_ADDRESS=yolo-inference:50051。
+      INFERENCE_GRPC_ADDRESS: ${INFERENCE_GRPC_ADDRESS:-host.docker.internal:50052}
+      ANNOTATED_STREAM_URL_TEMPLATE: ""
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_started
+      yolo-inference:
+        condition: service_started
+      mediamtx:
+        condition: service_started
+
+  wmp-prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheusdata:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "9090:9090"
+
+volumes:
+  miniodata:
+  prometheusdata:

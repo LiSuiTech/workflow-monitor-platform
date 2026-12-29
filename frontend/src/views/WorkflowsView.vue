@@ -2,40 +2,110 @@
   <div>
     <div class="page-header">
       <div>
-        <h2>Workflow 编排</h2>
-        <p class="muted" style="margin:4px 0 0">通用流程定义；通过「绑定设备」按设备类型组成多设备组合后运行</p>
+        <h2>流程编排</h2>
+        <p class="muted" style="margin:4px 0 0">通用流程按设备类型区分；一条流程可绑定多台同类型设备，形成独立监控组合。</p>
       </div>
       <button class="btn" @click="openCreate">新建流程</button>
     </div>
     <div v-if="banner" class="banner" :class="banner.type">{{ banner.text }}</div>
     <div class="card">
-      <div class="row" style="margin-bottom:12px">
-        <input class="search-box" v-model="q" placeholder="搜索流程名称" />
-        <span class="muted">共 {{ filtered.length }} 条</span>
+      <div class="wf-filter-bar">
+        <div class="seg-tabs" role="tablist" aria-label="按设备类型筛选流程">
+          <button
+            v-for="tab in typeTabs"
+            :key="tab.key"
+            type="button"
+            role="tab"
+            class="seg-tab"
+            :class="{ active: typeFilter === tab.key }"
+            @click="selectTypeTab(tab.key)"
+          >
+            <span>{{ tab.label }}</span>
+            <span class="seg-count">{{ tab.count }}</span>
+          </button>
+        </div>
+        <div class="wf-filter-right">
+          <select v-model="statusFilter" aria-label="按发布状态筛选" @change="page = 1">
+            <option value="all">全部状态</option>
+            <option value="published">已发布</option>
+            <option value="draft">草稿</option>
+          </select>
+          <div class="search-field">
+            <input class="search-box" v-model="q" placeholder="搜索流程名称或绑定设备" />
+            <button v-if="q" type="button" class="search-clear" aria-label="清空关键词" @click="q = ''">×</button>
+          </div>
+          <button v-if="hasWorkflowFilter" type="button" class="btn ghost filter-reset" @click="resetWorkflowFilters">重置</button>
+          <span class="muted" style="white-space:nowrap">共 {{ filtered.length }} 条</span>
+        </div>
       </div>
+
       <div v-if="loadError" class="banner error">{{ loadError }}</div>
       <div v-else-if="!filtered.length" class="empty-state">
-        暂无流程。点击「新建流程」填写名称与设备类型后进入画布编排。
+        <template v-if="items.length">
+          没有符合条件的结果。
+          <button type="button" class="btn ghost" @click="resetWorkflowFilters">重置</button>
+        </template>
+        <template v-else>暂无流程。点击右上角「新建流程」。</template>
       </div>
-      <table v-else>
-        <thead><tr><th>名称</th><th>设备类型</th><th>绑定组合</th><th>状态</th><th>版本</th><th>操作</th></tr></thead>
-        <tbody>
-          <tr v-for="w in paged" :key="w.id">
-            <td>{{ w.name }}</td>
-            <td><span class="tag">{{ typeLabel(w.device_type) }}</span></td>
-            <td class="muted">{{ comboText(w.id) }}</td>
-            <td><span class="tag" :class="w.status==='published'?'ok':'warn'">{{ w.status }}</span></td>
-            <td>v{{ w.version }}</td>
-            <td class="row">
-              <RouterLink class="btn secondary" :to="`/workflows/${w.id}`">编排</RouterLink>
-              <button class="btn" @click="openBind(w)">绑定设备</button>
-              <button class="btn ghost" @click="openEdit(w)">改信息</button>
-              <button v-if="w.status !== 'published'" class="btn" @click="publish(w)">发布</button>
-              <button class="btn danger" @click="remove(w)">删除</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-else class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>流程名称</th>
+              <th>设备类型</th>
+              <th>绑定设备组合</th>
+              <th>状态</th>
+              <th>版本</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="w in paged" :key="w.id">
+              <td class="wf-name-cell">
+                <div class="wf-name-main">{{ w.name }}</div>
+                <div v-if="w.description" class="wf-name-desc" :title="w.description">{{ w.description }}</div>
+              </td>
+              <td>
+                <span class="tag" :class="typeClass(w.device_type)">
+                  <i class="status-dot" aria-hidden="true"></i>
+                  {{ typeLabel(w.device_type) }}
+                </span>
+              </td>
+              <td>
+                <button
+                  type="button"
+                  class="combo-trigger"
+                  :title="comboTooltip(w.id)"
+                  @click="openBind(w)"
+                >
+                  <template v-if="comboList(w.id).length">
+                    <span class="combo-count">{{ comboList(w.id).length }} 台</span>
+                    <span v-for="b in comboList(w.id).slice(0, 2)" :key="b.id" class="combo-chip">
+                      {{ b.device_name || deviceNameOf(b.device_id) }}
+                    </span>
+                    <span v-if="comboList(w.id).length > 2" class="combo-more">+{{ comboList(w.id).length - 2 }}</span>
+                  </template>
+                  <span v-else class="combo-empty">+ 绑定设备</span>
+                </button>
+              </td>
+              <td>
+                <span class="tag" :class="w.status === 'published' ? 'ok' : 'warn'">
+                  <i class="status-dot" aria-hidden="true"></i>
+                  {{ w.status === 'published' ? '已发布' : '草稿' }}
+                </span>
+              </td>
+              <td class="mono">v{{ w.version }}</td>
+              <td class="row">
+                <RouterLink class="btn secondary" :to="`/workflows/${w.id}`">编排</RouterLink>
+                <button class="btn" @click="openBind(w)">绑定</button>
+                <button class="btn ghost" @click="openEdit(w)">改信息</button>
+                <button v-if="w.status !== 'published'" class="btn ghost" @click="publish(w)">发布</button>
+                <button class="btn danger" @click="remove(w)">删除</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <ListPager
         v-model:page="page"
         v-model:page-size="pageSize"
@@ -78,14 +148,32 @@
           </select>
         </label>
         <div class="full">
-          <div class="bound-summary-title">选择设备（同类型，可多选）</div>
+          <div class="bind-list-head">
+            <div class="bound-summary-title">选择设备（同类型，可多选）</div>
+            <span class="muted">本次已勾选 {{ bindSelected.length }} 台</span>
+          </div>
+          <div class="search-field bind-search">
+            <input class="search-box" v-model="bindQuery" placeholder="按设备名称搜索" aria-label="按设备名称搜索" />
+            <button v-if="bindQuery" type="button" class="search-clear" aria-label="清空设备搜索" @click="bindQuery = ''">×</button>
+          </div>
           <div v-if="bindLoading" class="muted">正在加载已绑定设备…</div>
           <div v-else-if="!bindCandidates.length" class="muted">没有该类型的设备，请先到「设备管理」登记。</div>
-          <label v-for="d in bindCandidates" :key="d.id" class="bind-check" :class="{ on: bindSelected.includes(d.id) }">
+          <div v-else-if="!bindFiltered.length" class="muted">没有符合条件的结果。</div>
+          <label v-for="d in bindPaged" :key="d.id" class="bind-check" :class="{ on: bindSelected.includes(d.id) }">
             <input type="checkbox" :value="d.id" v-model="bindSelected" />
             <span>{{ d.name }}（{{ typeLabel(d.type) }}）</span>
             <span v-if="boundIds.has(d.id)" class="bound-mark">已绑定</span>
           </label>
+          <ListPager
+            v-if="!bindLoading && bindFiltered.length"
+            compact
+            :page="bindPage"
+            :page-size="bindPageSize"
+            :total="bindFiltered.length"
+            :sizes="[5, 10, 20]"
+            @update:page="bindPage = $event"
+            @update:page-size="onBindPageSize"
+          />
         </div>
         <p v-if="bindError" class="banner error full" style="margin:0">{{ bindError }}</p>
       </div>
@@ -94,7 +182,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import ModalDialog from '../components/ModalDialog.vue'
@@ -106,6 +194,8 @@ const items = ref<any[]>([])
 const devices = ref<any[]>([])
 const bindingsByWf = ref<Record<string, any[]>>({})
 const q = ref('')
+const statusFilter = ref('all')
+const typeFilter = ref<'all' | 'camera' | 'drone' | 'server' | 'unset'>('all')
 const open = ref(false)
 const editingId = ref('')
 const saving = ref(false)
@@ -123,14 +213,50 @@ const bindSelected = ref<string[]>([])
 const bindLoading = ref(false)
 const bindSaving = ref(false)
 const bindError = ref('')
+const bindQuery = ref('')
+const bindPage = ref(1)
+const bindPageSize = ref(5)
+
+const typeTabs = computed(() => {
+  const list = items.value
+  const countOf = (t: string) => list.filter((w) => (w.device_type || '') === t).length
+  return [
+    { key: 'all' as const, label: '全部', count: list.length },
+    { key: 'camera' as const, label: '摄像头', count: countOf('camera') },
+    { key: 'drone' as const, label: '无人机', count: countOf('drone') },
+    { key: 'server' as const, label: '服务器', count: countOf('server') },
+    { key: 'unset' as const, label: '未指定', count: countOf('') },
+  ]
+})
 
 const filtered = computed(() => {
   const s = q.value.trim().toLowerCase()
-  if (!s) return items.value
-  return items.value.filter(w => String(w.name || '').toLowerCase().includes(s))
+  return items.value.filter((w) => {
+    const dt = w.device_type || ''
+    if (typeFilter.value === 'unset' && dt !== '') return false
+    if (typeFilter.value !== 'all' && typeFilter.value !== 'unset' && dt !== typeFilter.value) return false
+    if (statusFilter.value === 'published' && w.status !== 'published') return false
+    if (statusFilter.value === 'draft' && w.status === 'published') return false
+    if (!s) return true
+    if (String(w.name || '').toLowerCase().includes(s)) return true
+    const bound = bindingsByWf.value[w.id] || []
+    return bound.some((b: any) => String(b.device_name || deviceNameOf(b.device_id)).toLowerCase().includes(s))
+  })
 })
+const hasWorkflowFilter = computed(() => !!q.value.trim() || statusFilter.value !== 'all' || typeFilter.value !== 'all')
+function resetWorkflowFilters() {
+  q.value = ''
+  statusFilter.value = 'all'
+  typeFilter.value = 'all'
+  page.value = 1
+}
 const pg = usePagination(filtered)
 const { page, pageSize, paged } = pg
+
+function selectTypeTab(key: 'all' | 'camera' | 'drone' | 'server' | 'unset') {
+  typeFilter.value = key
+  page.value = 1
+}
 
 const bindTitle = computed(() => bindWorkflow.value ? `绑定设备 · ${bindWorkflow.value.name}` : '绑定设备')
 const boundIds = computed(() => new Set(bindings.value.map((b: any) => b.device_id)))
@@ -139,6 +265,22 @@ const bindCandidates = computed(() => {
   const t = bindType.value
   return devices.value.filter((d: any) => !t || d.type === t || boundIds.value.has(d.id))
 })
+const bindFiltered = computed(() => {
+  const s = bindQuery.value.trim().toLowerCase()
+  if (!s) return bindCandidates.value
+  return bindCandidates.value.filter((d: any) => String(d.name || '').toLowerCase().includes(s))
+})
+const bindPageCount = computed(() => Math.max(1, Math.ceil(bindFiltered.value.length / bindPageSize.value)))
+const bindPaged = computed(() => {
+  const start = (bindPage.value - 1) * bindPageSize.value
+  return bindFiltered.value.slice(start, start + bindPageSize.value)
+})
+watch([bindQuery, bindType], () => { bindPage.value = 1 })
+watch(bindPageCount, (n) => { if (bindPage.value > n) bindPage.value = n })
+function onBindPageSize(size: number) {
+  bindPageSize.value = size
+  bindPage.value = 1
+}
 function deviceNameOf(id: string) {
   return devices.value.find((d: any) => d.id === id)?.name || (id ? id.slice(0, 8) : '-')
 }
@@ -146,10 +288,17 @@ function deviceNameOf(id: string) {
 function typeLabel(t?: string) {
   return ({ camera: '摄像头', drone: '无人机', server: '服务器' } as Record<string, string>)[t || ''] || (t || '未指定')
 }
-function comboText(wfId: string) {
-  const list = bindingsByWf.value[wfId] || []
-  if (!list.length) return '未绑定'
-  return list.map((b: any) => b.device_name || b.device_id.slice(0, 8)).join(' + ')
+function typeClass(t?: string) {
+  if (t === 'camera' || t === 'drone' || t === 'server') return t
+  return 'unset'
+}
+function comboList(wfId: string) {
+  return bindingsByWf.value[wfId] || []
+}
+function comboTooltip(wfId: string) {
+  const list = comboList(wfId)
+  if (!list.length) return '点击绑定同类型设备'
+  return '已绑定：' + list.map((b: any) => b.device_name || deviceNameOf(b.device_id)).join('、') + '（点击管理）'
 }
 function show(type: string, text: string) {
   banner.value = { type, text }
@@ -160,7 +309,7 @@ function openCreate() {
   editingGraph.value = null
   form.name = ''
   form.description = ''
-  form.device_type = ''
+  form.device_type = typeFilter.value === 'camera' || typeFilter.value === 'drone' || typeFilter.value === 'server' ? typeFilter.value : ''
   formError.value = ''
   open.value = true
 }
@@ -241,16 +390,17 @@ async function openBind(w: any) {
   bindWorkflow.value = w
   bindError.value = ''
   bindSelected.value = []
+  bindQuery.value = ''
+  bindPage.value = 1
   bindings.value = bindingsByWf.value[w.id] ? [...bindingsByWf.value[w.id]] : []
   bindType.value = w.device_type || ''
   bindOpen.value = true
   bindLoading.value = true
   try {
-    // 重新拉取最新流程信息与绑定，保证回显的是当前已保存的绑定
     try {
       const fresh = await api.getWorkflow(w.id)
       if (fresh) bindWorkflow.value = { ...w, ...fresh }
-    } catch { /* 使用列表中的数据 */ }
+    } catch { /* fallback */ }
     bindings.value = await api.listWorkflowBindings(w.id)
     bindingsByWf.value = { ...bindingsByWf.value, [w.id]: bindings.value }
     bindSelected.value = bindings.value.map((b: any) => b.device_id)
@@ -279,7 +429,6 @@ async function saveBindings() {
     for (const id of bindSelected.value) {
       if (!have.has(id)) await api.createWorkflowBinding(wfId, { device_id: id, enabled: true })
     }
-    // 设备类型有变化时同步保存到流程（仅改设备类型不会影响已发布状态）
     const newType = bindType.value || ''
     if (newType !== (bindWorkflow.value.device_type || '')) {
       const full = await api.getWorkflow(wfId)
@@ -300,13 +449,97 @@ onMounted(load)
 </script>
 
 <style scoped>
+.wf-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.wf-filter-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.table-wrap { overflow-x: auto; }
+.wf-name-cell { min-width: 170px; max-width: 260px; }
+.wf-name-main { font-weight: 600; color: #0f172a; }
+.wf-name-desc {
+  font-size: 12px;
+  color: #64748b;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.combo-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.combo-trigger:hover {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+.combo-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1d4ed8;
+  background: #dbeafe;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.combo-chip {
+  font-size: 12px;
+  color: #334155;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 1px 8px;
+  border-radius: 6px;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.combo-more {
+  font-size: 11.5px;
+  color: #475569;
+  background: #e2e8f0;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.combo-empty {
+  font-size: 12.5px;
+  color: #2563eb;
+  border: 1px dashed #93c5fd;
+  background: #f8fafc;
+  padding: 2px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+
+.bind-list-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.bind-search { display: flex; width: 100%; max-width: none; margin: 0 0 8px; }
 .bound-summary { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; }
 .bound-summary-title { font-size: 13px; color: #475569; margin-bottom: 8px; font-weight: 600; }
 .bound-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .bound-chip { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; border-radius: 999px; padding: 3px 12px; font-size: 13px; }
 .bound-chip em { font-style: normal; color: #64748b; }
-.bind-check { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 6px; font-weight: normal; cursor: pointer; }
+.bind-check { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 6px; font-weight: normal; cursor: pointer; text-align: left; }
 .bind-check.on { background: #eff6ff; border-color: #93c5fd; }
-.bind-check input { width: auto; }
-.bound-mark { margin-left: auto; font-size: 12px; color: #1d4ed8; }
+.bind-check input { width: auto; min-width: auto; }
+.bound-mark { margin-left: auto; font-size: 12px; color: #1d4ed8; font-weight: 500; }
 </style>

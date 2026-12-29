@@ -37,6 +37,11 @@ func (a *MergeAnnotator) Publish(_ context.Context, frame ports.FrameMeta, detec
 	if len(frame.RGB) != frame.Width*frame.Height*3 {
 		return fmt.Errorf("RGB buffer does not match frame dimensions")
 	}
+	// 未配置推流地址模板时提前跳过，避免每帧复制 6MB 图像并画框后再报错。
+	outputURL := a.output(frame.StreamID)
+	if outputURL == "" {
+		return nil
+	}
 	rgb := append([]byte(nil), frame.RGB...)
 	if draw {
 		converted := make([]contracts.AnnotatedDetection, 0, len(detections))
@@ -57,10 +62,7 @@ func (a *MergeAnnotator) Publish(_ context.Context, frame ports.FrameMeta, detec
 	key := fmt.Sprintf("%s/%dx%d", frame.StreamID, frame.Width, frame.Height)
 	encoder := a.encoders[key]
 	if encoder == nil {
-		output := a.output(frame.StreamID)
-		if output == "" {
-			return fmt.Errorf("annotated stream output is empty for %s", frame.StreamID)
-		}
+		output := outputURL
 		var err error
 		encoder, err = media.StartEncoder(a.ctx, media.EncoderConfig{Width: frame.Width, Height: frame.Height, FPS: a.fps, Output: output, Format: "flv"})
 		if err != nil {

@@ -12,10 +12,10 @@ func TestServerMetricThresholdsKeepsDirection(t *testing.T) {
 		{ID: "m", Type: domain.NodeLabelDetect, Name: "指标检测", Params: map[string]any{
 			"detect_kind": "server_metric",
 			"per_label": map[string]any{
-				"up":                             map[string]any{"threshold": 1, "direction": "below", "consecutive_frames": 1},
-				"node_filesystem_avail_bytes":    map[string]any{"threshold": 1000, "direction": "below"},
-				"node_cpu_seconds_total":         map[string]any{"threshold": 0.9, "direction": "above"},
-				"legacy_cpu":                     map[string]any{"threshold": 0.6},
+				"up":                          map[string]any{"threshold": 1, "direction": "below", "consecutive_frames": 1},
+				"node_filesystem_avail_bytes": map[string]any{"threshold": 1000, "direction": "below"},
+				"node_cpu_seconds_total":      map[string]any{"threshold": 0.9, "direction": "above"},
+				"legacy_cpu":                  map[string]any{"threshold": 0.6},
 			},
 		}},
 	}}

@@ -38,6 +38,7 @@ func (h *RuntimeHTTP) Register(srv *khttp.Server) {
 	r.POST("/api/v1/instances/{id}/roi/close", h.closeROI)
 	r.POST("/api/v1/instances/{id}/scope", h.setScope)
 	r.POST("/api/v1/instances/{id}/switch-workflow", h.switchWorkflow)
+	r.POST("/api/v1/workflows/{id}/apply-published", h.applyPublishedWorkflow)
 	r.POST("/api/v1/instances/{id}/switch-model", h.switchModel)
 	r.POST("/api/v1/instances/{id}/switch-algorithm", h.switchAlgorithm)
 
@@ -258,3 +259,11 @@ func (h *RuntimeHTTP) listAlarms(ctx khttp.Context) error {
 }
 
 var _ = http.StatusOK
+
+func (h *RuntimeHTTP) applyPublishedWorkflow(ctx khttp.Context) error {
+	updated, err := h.uc.ApplyPublishedWorkflow(ctx, pathID(ctx))
+	if err != nil {
+		return writeErr(ctx, 400, err)
+	}
+	return ctx.JSON(200, map[string]any{"updated": updated})
+}

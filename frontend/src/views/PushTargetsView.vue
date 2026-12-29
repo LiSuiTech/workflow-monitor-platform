@@ -9,12 +9,24 @@
     </div>
     <div v-if="banner" class="banner" :class="banner.type">{{ banner.text }}</div>
     <div class="card">
-      <div class="row" style="margin-bottom:12px">
-        <input class="search-box" v-model="q" placeholder="搜索名称 / 地址 / 备注" />
+      <div class="list-filter-bar">
+        <div class="search-field">
+          <input class="search-box" v-model="q" placeholder="搜索名称 / 地址 / 备注" />
+          <button v-if="q" type="button" class="search-clear" aria-label="清空关键词" @click="q = ''">×</button>
+        </div>
+        <select v-model="enabledFilter" aria-label="按启用状态筛选">
+          <option value="all">全部启用状态</option>
+          <option value="enabled">已启用</option>
+          <option value="disabled">已停用</option>
+        </select>
+        <button v-if="q || enabledFilter !== 'all'" type="button" class="btn ghost filter-reset" @click="q = ''; enabledFilter = 'all'">重置</button>
         <span class="muted">共 {{ filtered.length }} 条</span>
       </div>
       <div v-if="loadError" class="banner error">{{ loadError }}</div>
-      <div v-else-if="!filtered.length" class="empty-state">暂无推送地址。点击「新增推送地址」添加。</div>
+      <div v-else-if="!filtered.length" class="empty-state">
+        <template v-if="items.length">没有符合条件的结果。<button type="button" class="btn ghost" @click="q = ''; enabledFilter = 'all'">重置</button></template>
+        <template v-else>暂无推送地址。点击「新增推送地址」添加。</template>
+      </div>
       <table v-else>
         <thead><tr><th>名称</th><th>地址</th><th>启用</th><th>备注</th><th>更新时间</th><th>操作</th></tr></thead>
         <tbody>
@@ -103,6 +115,7 @@ import { usePagination } from '../composables/usePagination'
 
 const items = ref<any[]>([])
 const q = ref('')
+const enabledFilter = ref('all')
 const open = ref(false)
 const editingId = ref('')
 const saving = ref(false)
@@ -113,12 +126,14 @@ const form = reactive({ name: '', address: '', remark: '' })
 
 const filtered = computed(() => {
   const s = q.value.trim().toLowerCase()
-  if (!s) return items.value
-  return items.value.filter(t =>
-    String(t.name || '').toLowerCase().includes(s) ||
-    String(t.address || '').toLowerCase().includes(s) ||
-    String(t.remark || '').toLowerCase().includes(s)
-  )
+  return items.value.filter(t => {
+    if (enabledFilter.value === 'enabled' && !t.enabled) return false
+    if (enabledFilter.value === 'disabled' && t.enabled) return false
+    if (!s) return true
+    return String(t.name || '').toLowerCase().includes(s) ||
+      String(t.address || '').toLowerCase().includes(s) ||
+      String(t.remark || '').toLowerCase().includes(s)
+  })
 })
 const pg = usePagination(filtered)
 const { page, pageSize, paged } = pg

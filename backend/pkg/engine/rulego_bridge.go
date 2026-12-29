@@ -18,6 +18,7 @@ import (
 
 func init() {
 	_ = rulego.Registry.Register(&ThresholdNode{})
+	_ = rulego.Registry.Register(&LabelDetectThresholdNode{})
 	_ = rulego.Registry.Register(&ROIPassNode{})
 	_ = rulego.Registry.Register(&AlarmGateNode{})
 	_ = rulego.Registry.Register(&PassthroughNode{})
@@ -26,30 +27,32 @@ func init() {
 // FramePayload 在 RuleGo 消息 Data 中流转的帧处理载荷。
 // 自定义组件按编排连线顺序依次改写该载荷。
 type FramePayload struct {
-	InstanceID        string                  `json:"instance_id"`
-	WorkflowID        string                  `json:"workflow_id"`
-	DeviceID          string                  `json:"device_id"`
-	FrameID           string                  `json:"frame_id"`
-	TimestampMs       int64                   `json:"timestamp_ms"`
-	FrameWidth        int                     `json:"frame_width"`
-	FrameHeight       int                     `json:"frame_height"`
-	FrameDisplayMode  domain.DisplayMode      `json:"frame_display_mode"`
-	RawDetections     []domain.Detection      `json:"raw_detections"`
-	Detections        []domain.Detection      `json:"detections"`
-	Alarms            []domain.AlarmEvent     `json:"alarms"`
-	ROIOpen           bool                    `json:"roi_open"`
-	ScopeOpen         bool                    `json:"scope_open"`
-	MappingOK         bool                    `json:"mapping_ok"`
-	MappingError      string                  `json:"mapping_error,omitempty"`
-	ROIBox            *domain.BBox            `json:"roi_box,omitempty"`
-	ROIPolygon        []domain.Point          `json:"roi_polygon,omitempty"`
-	ROIState          *domain.ROIRuntimeState `json:"roi_state,omitempty"`
-	DefaultThresholds map[string]float64      `json:"default_thresholds,omitempty"`
-	MonitorHosts      []string                `json:"monitor_hosts,omitempty"`
-	MonitorServices   []string                `json:"monitor_services,omitempty"`
-	CropROI           *domain.BBox            `json:"crop_roi,omitempty"`
-	CropPolygon       []domain.Point          `json:"crop_polygon,omitempty"`
-	Metadata          map[string]any          `json:"metadata,omitempty"`
+	InstanceID        string                        `json:"instance_id"`
+	WorkflowID        string                        `json:"workflow_id"`
+	DeviceID          string                        `json:"device_id"`
+	FrameID           string                        `json:"frame_id"`
+	TimestampMs       int64                         `json:"timestamp_ms"`
+	FrameWidth        int                           `json:"frame_width"`
+	FrameHeight       int                           `json:"frame_height"`
+	FrameDisplayMode  domain.DisplayMode            `json:"frame_display_mode"`
+	RawDetections     []domain.Detection            `json:"raw_detections"`
+	Detections        []domain.Detection            `json:"detections"`
+	Alarms            []domain.AlarmEvent           `json:"alarms"`
+	ROIOpen           bool                          `json:"roi_open"`
+	ScopeOpen         bool                          `json:"scope_open"`
+	MappingOK         bool                          `json:"mapping_ok"`
+	MappingError      string                        `json:"mapping_error,omitempty"`
+	ROIBox            *domain.BBox                  `json:"roi_box,omitempty"`
+	ROIPolygon        []domain.Point                `json:"roi_polygon,omitempty"`
+	ROIState          *domain.ROIRuntimeState       `json:"roi_state,omitempty"`
+	DefaultThresholds map[string]float64            `json:"default_thresholds,omitempty"`
+	AlgorithmDefaults map[string]map[string]float64 `json:"algorithm_defaults,omitempty"`
+	ModelDefaults     map[string]map[string]float64 `json:"model_defaults,omitempty"`
+	MonitorHosts      []string                      `json:"monitor_hosts,omitempty"`
+	MonitorServices   []string                      `json:"monitor_services,omitempty"`
+	CropROI           *domain.BBox                  `json:"crop_roi,omitempty"`
+	CropPolygon       []domain.Point                `json:"crop_polygon,omitempty"`
+	Metadata          map[string]any                `json:"metadata,omitempty"`
 	// ExecPath 记录经过的 RuleGo 组件，证明运行时走规则链。
 	ExecPath  []string `json:"exec_path"`
 	ViaRuleGo bool     `json:"via_rulego"`
@@ -94,6 +97,7 @@ func GraphToRuleChain(wf domain.Workflow) ([]byte, error) {
 			cfg[k] = v
 		}
 		cfg["__platform_node_type"] = string(n.Type)
+		cfg["__node_id"] = n.ID
 		nodes = append(nodes, nodeDSL{
 			ID:            n.ID,
 			Type:          mapNodeType(n.Type),
@@ -126,6 +130,8 @@ func mapNodeType(t domain.NodeType) string {
 	switch t {
 	case domain.NodeThreshold:
 		return "wm/threshold"
+	case domain.NodeLabelDetect:
+		return "wm/label_detect"
 	case domain.NodeROI:
 		return "wm/roi"
 	case domain.NodeAlarmGate:
@@ -226,9 +232,22 @@ func cooldownFor(instanceID string) *alarm.CooldownFilter {
 	return actual.(*alarm.CooldownFilter)
 }
 
-// ClearTracker 停止实例时清理连续帧与告警冷却状态。
+func nodeTrackerKey(instanceID, nodeID string) string {
+	if nodeID == "" {
+		return instanceID
+	}
+	return instanceID + "/" + nodeID
+}
+
+// ClearTracker 停止实例时清理连续帧与告警冷却状态（含各节点的子键）。
 func ClearTracker(instanceID string) {
 	trackerRegistry.Delete(instanceID)
+	trackerRegistry.Range(func(key, _ any) bool {
+		if k, ok := key.(string); ok && strings.HasPrefix(k, instanceID+"/") {
+			trackerRegistry.Delete(key)
+		}
+		return true
+	})
 	durationRegistry.Delete(instanceID)
 	if v, ok := cooldownRegistry.Load(instanceID); ok {
 		v.(*alarm.CooldownFilter).ClearInstance(instanceID)
@@ -274,13 +293,17 @@ func configToJSON(c types.Configuration) []byte {
 
 // ThresholdNode 动态阈值：按节点参数过滤检测，并做连续命中帧判定。
 type ThresholdNode struct {
-	params domain.ThresholdParams
+	params     domain.ThresholdParams
+	trackerKey string
 }
 
 func (n *ThresholdNode) Type() string    { return "wm/threshold" }
 func (n *ThresholdNode) New() types.Node { return &ThresholdNode{} }
 func (n *ThresholdNode) Init(_ types.Config, c types.Configuration) error {
 	_ = json.Unmarshal(configToJSON(c), &n.params)
+	if id, ok := c["__node_id"].(string); ok {
+		n.trackerKey = id
+	}
 	if n.params.PerLabel == nil {
 		n.params.PerLabel = map[string]domain.LabelThreshold{}
 	}
@@ -297,7 +320,7 @@ func (n *ThresholdNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
 		src = p.RawDetections
 	}
 	filtered := alarm.FilterByThreshold(src, n.params, p.DefaultThresholds)
-	tracker := trackerFor(p.InstanceID)
+	tracker := trackerFor(nodeTrackerKey(p.InstanceID, n.trackerKey))
 	filtered = tracker.Accept(filtered, n.params)
 	p.Detections = filtered
 	appendPath(&p, "wm/threshold")
@@ -407,6 +430,65 @@ func (n *AlarmGateNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
 	ctx.TellSuccess(msg)
 }
 func (n *AlarmGateNode) Destroy() {}
+
+// LabelDetectThresholdNode applies dynamic thresholds configured on the label_detect node.
+// Node per_label wins. Unset labels use only the bound algorithm defaults, not other algorithms.
+// If the node has no algorithm, use that node's model defaults.
+type LabelDetectThresholdNode struct {
+	params     domain.LabelDetectParams
+	trackerKey string
+}
+
+func (n *LabelDetectThresholdNode) Type() string    { return "wm/label_detect" }
+func (n *LabelDetectThresholdNode) New() types.Node { return &LabelDetectThresholdNode{} }
+func (n *LabelDetectThresholdNode) Init(_ types.Config, c types.Configuration) error {
+	_ = json.Unmarshal(configToJSON(c), &n.params)
+	if id, ok := c["__node_id"].(string); ok {
+		n.trackerKey = id
+	}
+	if n.params.PerLabel == nil {
+		n.params.PerLabel = map[string]domain.LabelThreshold{}
+	}
+	return nil
+}
+func (n *LabelDetectThresholdNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
+	p, err := decodePayload(msg)
+	if err != nil {
+		ctx.TellFailure(msg, err)
+		return
+	}
+	src := p.Detections
+	if len(src) == 0 && len(p.RawDetections) > 0 && len(p.ExecPath) == 0 {
+		src = p.RawDetections
+	}
+	defaults := map[string]float64{}
+	if n.params.AlgorithmID != "" {
+		if m := p.AlgorithmDefaults[n.params.AlgorithmID]; m != nil {
+			for k, v := range m {
+				defaults[k] = v
+			}
+		}
+	}
+	if n.params.ModelID != "" {
+		if m := p.ModelDefaults[n.params.ModelID]; m != nil {
+			for k, v := range m {
+				if _, ok := defaults[k]; !ok {
+					defaults[k] = v
+				}
+			}
+		}
+	}
+	params := domain.ThresholdParams{PerLabel: n.params.PerLabel}
+	filtered := alarm.FilterByThreshold(src, params, defaults)
+	tracker := trackerFor(nodeTrackerKey(p.InstanceID, n.trackerKey))
+	filtered = tracker.Accept(filtered, params)
+	p.Detections = filtered
+	appendPath(&p, "wm/label_detect")
+	encodePayload(&msg, p)
+	msg.Metadata.PutValue("wm_last_node", "wm/label_detect")
+	ctx.TellSuccess(msg)
+}
+func (n *LabelDetectThresholdNode) Destroy() {}
 
 // PassthroughNode 对接占位（视频接入/推理/合并/推送等由对接方替换）。
 type PassthroughNode struct {

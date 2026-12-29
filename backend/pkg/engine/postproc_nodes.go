@@ -174,7 +174,18 @@ func (n *VLMVerifyNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
 		return
 	}
 
-	endpoint := strings.TrimSpace(n.params.Endpoint)
+	// 优先级：选择了模型库模型时走模型库（OpenAI 兼容，异步），忽略自建端点；
+		// 否则填写了端点时走旧的自定义复判协议；都为空时按回退策略处理。
+		if strings.TrimSpace(n.params.ModelID) != "" {
+			p.Detections = n.verifyWithModel(&p, candidates, passthrough, meta)
+			appendPath(&p, "wm/vlm_verify")
+			encodePayload(&msg, p)
+			msg.Metadata.PutValue("wm_last_node", "wm/vlm_verify")
+			ctx.TellSuccess(msg)
+			return
+		}
+
+		endpoint := strings.TrimSpace(n.params.Endpoint)
 	if endpoint == "" {
 		meta["vlm_verify_skipped"] = "no_endpoint"
 		meta["vlm_fallback_policy"] = n.params.FallbackPolicy

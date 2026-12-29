@@ -329,10 +329,24 @@
             <option v-for="a in enabledAlgorithms" :key="a.id" :value="a.id">{{ a.name }}（{{ a.code }}）</option>
           </select>
         </label>
-        <label>检测标签（逗号分隔，空则用运行时标签）
+        <label>检测标签（逗号分隔；任务只能识别这里配置的标签）
           <input v-model="labelsText" placeholder="人, 车, 火焰" />
         </label>
       </template>
+
+      <div class="threshold-section">
+        <p class="threshold-title">标签阈值</p>
+        <p class="muted" style="margin:0 0 6px">只在本检测节点配置。勾选「启用」并填写阈值后，该标签才按此阈值过滤；未启用阈值的标签不会输出，也不会改用算法或模型的默认阈值。</p>
+        <div class="threshold-row threshold-head muted"><span>启用</span><span>标签</span><span>阈值</span><span>连续帧</span><span></span></div>
+        <div v-for="(row, idx) in thresholdRows" :key="idx" class="threshold-row threshold-edit">
+          <input type="checkbox" :checked="row.enabled" @change="row.enabled = ($event.target as HTMLInputElement).checked" title="启用该标签阈值" />
+          <input v-model="row.label" placeholder="标签" />
+          <input type="number" step="0.01" min="0" max="1" v-model.number="row.threshold" :disabled="!row.enabled" title="阈值" />
+          <input type="number" min="1" v-model.number="row.consecutive_frames" :disabled="!row.enabled" title="连续帧" />
+          <button class="btn danger sm" type="button" @click="thresholdRows.splice(idx,1)">删</button>
+        </div>
+        <button class="btn secondary sm" type="button" @click="thresholdRows.push({label:'', threshold:0.5, consecutive_frames:2, enabled:true})">添加标签阈值</button>
+      </div>
 
       <div class="toggle-row">
         <label class="switch-label">
@@ -373,14 +387,6 @@
           </label>
           <p class="muted">留空表示使用算法绑定的模型。从模型库选择后，本节点改用所选模型。</p>
           <p v-if="modelLoadError" class="banner error">模型库读取失败：{{ modelLoadError }}</p>
-          <p class="muted" style="margin:8px 0 6px">动态阈值（只在本检测节点配置，不通过外部接口修改）</p>
-          <div v-for="(row, idx) in thresholdRows" :key="idx" class="threshold-row">
-            <input v-model="row.label" placeholder="标签" />
-            <input type="number" step="0.01" min="0" max="1" v-model.number="row.threshold" title="阈值" />
-            <input type="number" min="1" v-model.number="row.consecutive_frames" title="连续帧" />
-            <button class="btn danger sm" type="button" @click="thresholdRows.splice(idx,1)">删</button>
-          </div>
-          <button class="btn secondary sm" type="button" @click="thresholdRows.push({label:'', threshold:0.5, consecutive_frames:2})">添加标签阈值</button>
         </div>
       </div>
     </template>
@@ -389,14 +395,20 @@
       <div class="prompt-card">
         <div class="prompt-card-title">复判提示词</div>
         <textarea v-model="local.prompt" rows="4" class="prompt-textarea" placeholder="请判断画面中是否真实存在告警目标，排除反光、阴影等误报"></textarea>
-        <p class="muted prompt-hint">小模型命中后送视觉大模型二次确认，压低误报率。</p>
+        <p class="muted prompt-hint">小模型命中后送视觉大模型二次确认，压低误报率。仅在 ROI / 监控范围打开时调用。</p>
       </div>
-      <label>复判模型（可选）
+      <label>复判模型
         <select v-model="local.model_id">
-          <option value="">默认 VLM 模型</option>
-          <option v-for="m in modelOptions" :key="m.id" :value="m.id">{{ m.name }} · {{ m.version || '-' }}</option>
+          <option value="">未选择（不复判，直接放行）</option>
+          <option v-for="m in vlmModelOptions" :key="m.id" :value="m.id" :disabled="m.enabled === false">{{ vlmModelLabel(m) }}</option>
+          <option v-if="vlmSelectedMissing" :value="local.model_id">已选模型不存在或不可用于复判</option>
         </select>
       </label>
+      <p v-if="modelLoadError" class="muted prompt-hint">模型列表加载失败：{{ modelLoadError }}</p>
+      <p v-else-if="vlmModelOptions.length === 0" class="muted prompt-hint">没有可用于复判的视觉/对话模型，请先到「模型管理」添加并启用 vLLM 或 API 接入的视觉大模型。</p>
+      <p v-if="!local.model_id && !String(local.endpoint || '').trim()" class="muted prompt-hint">当前未选择复判模型，也未填写自建复判服务端点：此节点不会复判，检测结果按回退策略处理（默认直接放行）。</p>
+      <p v-else-if="local.model_id && String(local.endpoint || '').trim()" class="muted prompt-hint">同时选择了模型和自建端点时，优先使用所选模型，自建端点不生效。</p>
+      <p v-else-if="local.model_id" class="muted prompt-hint">已选择模型，使用模型管理中保存的地址和密钥，通过 OpenAI 兼容接口复判，无需填写端点。</p>
       <div class="two-col">
         <label>最低置信度 <input type="number" step="0.05" min="0" max="1" v-model.number="local.min_conf" /></label>
         <label>最高置信度 <input type="number" step="0.05" min="0" max="1" v-model.number="local.max_conf" /></label>
@@ -407,19 +419,25 @@
           <span class="adv-chevron" :class="{ open: advancedOpen }">‹</span>
         </button>
         <div v-if="advancedOpen" class="adv-body">
-          <label>VLM 推理端点（HTTP URL，留空走回退策略）
-            <input v-model="local.endpoint" placeholder="http://127.0.0.1:9001/v1/verify" />
+          <label>自建复判服务端点（仅用于自建复判服务，旧协议；留空且未选模型时按回退策略处理）
+            <input v-model="local.endpoint" placeholder="http://127.0.0.1:9001/v1/verify" :disabled="!!local.model_id" />
           </label>
-          <label>无端点/超时回退策略
+          <p class="muted prompt-hint">选择了模型时不需要填写端点；同时填写时以所选模型为准。</p>
+          <label>调用失败/超时时的回退策略
             <select v-model="local.fallback_policy">
               <option value="pass">放行（保留上游检测结果）</option>
               <option value="drop">拦截（丢弃未复判结果）</option>
             </select>
           </label>
           <label>超时时间（毫秒）<input type="number" min="200" step="100" v-model.number="local.timeout_ms" /></label>
-          <label>仅复判指定类别（逗号分隔，空则全部）
-            <input :value="csvOf(local.labels)" @change="local.labels = parseCsv(($event.target as HTMLInputElement).value)" placeholder="person, fire" />
-          </label>
+          <p class="muted prompt-hint">单位：毫秒，1000 毫秒 = 1 秒。选择模型时建议 15000 毫秒；填 3000 及以下时运行时按 15000 毫秒处理。</p>
+          <label>仅复判指定类别（不选则全部）</label>
+          <div class="vlm-label-choices" v-if="vlmLabelChoices.length">
+            <label v-for="lb in vlmLabelChoices" :key="lb" style="display:inline-flex;align-items:center;gap:4px;margin-right:10px;">
+              <input type="checkbox" :checked="vlmLabelSelected(lb)" @change="toggleVlmLabel(lb, ($event.target as HTMLInputElement).checked)" /> {{ lb }}
+            </label>
+          </div>
+          <input :value="csvOf(local.labels)" @change="local.labels = parseCsv(($event.target as HTMLInputElement).value)" placeholder="例如：小汽车，行人，未戴安全帽" />
         </div>
       </div>
     </template>
@@ -1515,7 +1533,27 @@ onBeforeUnmount(() => {
   unbindRoiResize()
 })
 
-const thresholdRows = ref<{ label: string; threshold: number; consecutive_frames: number }[]>([])
+type ThresholdRow = { label: string; threshold: number; consecutive_frames: number; enabled: boolean }
+const thresholdRows = ref<ThresholdRow[]>([])
+watch(() => Array.isArray(local.labels) ? (local.labels as string[]).join('\u0001') : '', () => {
+  if (props.type !== 'label_detect' || isServerFlow.value) return
+  const labels: string[] = Array.isArray(local.labels) ? local.labels : []
+  const byLabel = new Map(thresholdRows.value.map(r => [r.label, r]))
+  const rows: ThresholdRow[] = []
+  const seen = new Set<string>()
+  for (const label of labels) {
+    if (!label || seen.has(label)) continue
+    seen.add(label)
+    rows.push(byLabel.get(label) || { label, enabled: false, threshold: 0.5, consecutive_frames: 2 })
+  }
+  for (const row of thresholdRows.value) {
+    if (row.enabled && row.label && !seen.has(row.label)) {
+      seen.add(row.label)
+      rows.push(row)
+    }
+  }
+  thresholdRows.value = rows
+})
 const algorithms = ref<any[]>([])
 
 const enabledAlgorithms = computed(() => algorithms.value.filter(a => a.enabled !== false))
@@ -1547,18 +1585,32 @@ function syncFromProps() {
   if (props.type === 'label_detect' && isServerFlow.value) {
     syncMetricRows()
   } else if (props.type === 'label_detect') {
-    const pl = local.per_label || {}
-    thresholdRows.value = Object.keys(pl).map(label => ({
-      label,
-      threshold: Number(pl[label]?.threshold ?? 0.5),
-      consecutive_frames: Number(pl[label]?.consecutive_frames ?? 2),
-    }))
-    if (!thresholdRows.value.length) {
-      const labels: string[] = Array.isArray(local.labels) ? local.labels : []
-      thresholdRows.value = (labels.length ? labels : ['人']).map(label => ({
-        label, threshold: 0.5, consecutive_frames: 2,
-      }))
+    const pl = local.per_label && typeof local.per_label === 'object' ? local.per_label : {}
+    const labels: string[] = Array.isArray(local.labels) ? local.labels : []
+    const rows: ThresholdRow[] = []
+    const seen = new Set<string>()
+    for (const label of labels) {
+      if (!label || seen.has(label)) continue
+      seen.add(label)
+      const cfg = pl[label]
+      rows.push({
+        label,
+        enabled: !!cfg,
+        threshold: cfg ? Number(cfg.threshold ?? 0.5) : 0.5,
+        consecutive_frames: cfg ? Number(cfg.consecutive_frames ?? 2) : 2,
+      })
     }
+    for (const label of Object.keys(pl)) {
+      if (seen.has(label)) continue
+      seen.add(label)
+      rows.push({
+        label,
+        enabled: true,
+        threshold: Number(pl[label]?.threshold ?? 0.5),
+        consecutive_frames: Number(pl[label]?.consecutive_frames ?? 2),
+      })
+    }
+    thresholdRows.value = rows
   }
 }
 
@@ -1595,12 +1647,12 @@ function onAlgorithmChange(id: string) {
   local.model_id = a.model_id || local.model_id || ''
   const labels: string[] = Array.isArray(a.labels) && a.labels.length ? a.labels : ['人']
   local.labels = [...labels]
-  const defaults = a.default_thresholds || {}
-  thresholdRows.value = labels.map(label => ({
-    label,
-    threshold: Number(defaults[label] ?? 0.5),
-    consecutive_frames: 2,
-  }))
+  // 切换算法只带出标签，不把算法默认阈值写进节点；阈值由用户在本节点勾选启用。
+  const previous = new Map(thresholdRows.value.filter(r => r.enabled).map(r => [r.label, r]))
+  thresholdRows.value = labels.map(label => {
+    const kept = previous.get(label)
+    return kept ? { ...kept } : { label, enabled: false, threshold: 0.5, consecutive_frames: 2 }
+  })
 }
 
 function buildValue(): Record<string, any> {
@@ -1626,7 +1678,7 @@ function buildValue(): Record<string, any> {
   if (props.type === 'label_detect') {
     const per_label: Record<string, any> = {}
     for (const row of thresholdRows.value) {
-      if (!row.label) continue
+      if (!row.label || !row.enabled) continue
       per_label[row.label] = { threshold: row.threshold, consecutive_frames: row.consecutive_frames }
     }
     return {
@@ -1748,11 +1800,49 @@ const boundModelLabel = computed(() => {
   return m ? '：' + m.name + ' · 版本 ' + (m.version || '-') : ''
 })
 async function loadModelLibrary() {
-  if (props.type !== 'label_detect' && props.type !== 'vllm_judge' && props.type !== 'prompt_call') return
+  if (props.type !== 'label_detect' && props.type !== 'vllm_judge' && props.type !== 'prompt_call' && props.type !== 'vlm_verify') return
   modelLoadError.value = ''
   try { modelLibrary.value = (await api.listModels()) || [] } catch (e: any) { modelLibrary.value = []; modelLoadError.value = e.message || String(e) }
 }
 watch(() => props.type, () => { loadScopeDevices(); loadModelLibrary() }, { immediate: true })
+
+// ---- VLM 复判：只列可用于复判的视觉/对话模型（API 接入或 vLLM），不列 YOLO/onnx 检测模型 ----
+function isVlmCapableModel(m: any): boolean {
+  const fw = String(m?.framework || '').toLowerCase()
+  const mode = String(m?.access_mode || '').toLowerCase()
+  if (mode === 'api') return true
+  return fw.includes('vllm')
+}
+const vlmModelOptions = computed(() => modelLibrary.value.filter(isVlmCapableModel))
+const vlmSelectedMissing = computed(() => {
+  const id = String(local.model_id || '')
+  return !!id && !vlmModelOptions.value.some((m: any) => m.id === id)
+})
+function vlmModelLabel(m: any): string {
+  const parts = [String(m.name || m.id)]
+  const ver = String(m.version || '').trim()
+  if (ver && ver !== '-') parts.push('版本 ' + ver)
+  parts.push(m.access_mode === 'api' ? 'API 请求' : '本地部署')
+  let label = parts.join(' · ')
+  if (m.enabled === false) label += '（已停用，不可选）'
+  return label
+}
+const vlmLabelChoices = computed(() => {
+  const set = new Set<string>()
+  for (const a of algorithms.value) {
+    for (const lb of (Array.isArray(a.labels) ? a.labels : [])) if (lb) set.add(String(lb))
+  }
+  for (const lb of (Array.isArray(local.labels) ? local.labels : [])) if (lb) set.add(String(lb))
+  return Array.from(set)
+})
+function vlmLabelSelected(lb: string): boolean {
+  return Array.isArray(local.labels) && local.labels.map((x: any) => String(x)).includes(lb)
+}
+function toggleVlmLabel(lb: string, on: boolean) {
+  const cur = (Array.isArray(local.labels) ? local.labels : []).map((x: any) => String(x))
+  local.labels = on ? (cur.includes(lb) ? cur : [...cur, lb]) : cur.filter((x: string) => x !== lb)
+}
+
 
 const annotatedOutputHint = computed(() => {
   const stream = String(local.output_stream || '').trim()
@@ -1852,6 +1942,9 @@ function onRawChange(text: string) {
 .adv-body { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .threshold-row { display: grid; grid-template-columns: 1fr 68px 56px auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.threshold-edit, .threshold-head { grid-template-columns: 36px 1fr 68px 56px auto; }
+.threshold-section { margin: 10px 0; padding: 8px 10px; border: 1px solid #d9e2ef; border-radius: 8px; }
+.threshold-title { margin: 0 0 4px; font-weight: 600; }
 .threshold-row input { min-width: 0 !important; width: 100%; }
 .inline-check { flex-direction: row !important; align-items: center; gap: 6px; }
 .btn.sm { padding: 4px 8px; font-size: 12px; }

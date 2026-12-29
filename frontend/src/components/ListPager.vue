@@ -87,6 +87,6 @@ function onSize(e: Event) {
 .pager-btn { padding: 5px 10px; font-size: 13px; min-width: 34px; }
 .pager-num.current { background: #2563eb; color: #fff; border-color: #2563eb; }
 .pager-ellipsis { color: #94a3b8; padding: 0 2px; }
-.pager-size { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; white-space: nowrap; }
-.pager-size select { width: auto; min-width: 64px; padding: 5px 8px; font-size: 13px; }
+.pager-size { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; white-space: nowrap; }
+.pager-size select { width: auto; min-width: 76px; padding: 5px 26px 5px 10px; font-size: 13px; }
 </style>

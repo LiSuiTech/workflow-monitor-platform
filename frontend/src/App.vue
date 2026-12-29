@@ -11,7 +11,10 @@
             <path d="m9 12 2 2 4-4" />
           </svg>
         </span>
-        <h1>Workflow 监控平台</h1>
+        <div>
+          <h1>Workflow 监控平台</h1>
+          <span class="brand-sub">视觉与运维智能编排</span>
+        </div>
       </div>
       <nav>
         <RouterLink v-for="item in menu" :key="item.to" :to="item.to" :class="{ active: isActive(item) }">
@@ -21,9 +24,10 @@
           <span>{{ item.label }}</span>
         </RouterLink>
       </nav>
-      <p class="sidebar-note">
-        频率只在 workflow 节点内配置；外部接口只做标签 / ROI / 范围 / 切换。
-      </p>
+      <div class="sidebar-footer">
+        <span class="sidebar-dot" aria-hidden="true"></span>
+        <span>平台运行正常</span>
+      </div>
     </aside>
     <main class="content">
       <RouterView />
@@ -41,7 +45,6 @@ const isDashboard = computed(() => route.path === '/dashboard' || route.path ===
 
 type MenuItem = { to: string; label: string; icon: string[]; match?: string[] }
 
-// 统一的 18px 线性图标（基于 24×24 视图）
 const menu: MenuItem[] = [
   { to: '/dashboard', label: '数据看板', icon: ['M4 4h7v7H4z', 'M13 4h7v4h-7z', 'M13 10h7v10h-7z', 'M4 13h7v7H4z'] },
   { to: '/live', label: '实时预览', icon: ['M3 5h18v12H3z', 'M8 21h8', 'M12 17v4', 'm10 9 4 2-4 2z'] },
@@ -62,19 +65,33 @@ function isActive(item: MenuItem) {
 </script>
 
 <style scoped>
-.brand { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; }
-.brand h1 { font-size: 16px; margin: 0; }
+.brand { display: flex; align-items: center; gap: 10px; margin: 0 0 22px; padding: 0 4px; }
+.brand h1 { font-size: 15px; margin: 0; line-height: 1.25; }
+.brand-sub { display: block; font-size: 11px; color: #64748b; margin-top: 2px; }
 .brand-mark {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; border-radius: 8px;
-  background: rgba(59, 130, 246, 0.18); color: #60a5fa;
+  width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.25), rgba(37, 99, 235, 0.12));
+  border: 1px solid rgba(96, 165, 250, 0.22);
+  color: #60a5fa;
 }
-.sidebar nav a {
+.nav-icon { flex: 0 0 18px; opacity: 0.8; }
+.sidebar nav a.active .nav-icon { opacity: 1; color: #60a5fa; }
+.sidebar-footer {
+  margin-top: 16px;
+  padding: 10px 12px 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  font-size: 12px;
+  color: #64748b;
 }
-.nav-icon { flex: 0 0 18px; opacity: 0.85; }
-.sidebar nav a.active .nav-icon { opacity: 1; }
-.sidebar-note { margin-top: 24px; color: #94a3b8; font-size: 12px; }
+.sidebar-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+}
 </style>

@@ -14,15 +14,15 @@ func TestDefaultModelBatchPlannerLabelPriority(t *testing.T) {
 		want         []string
 	}{
 		{
-			name:         "runtime labels override node defaults",
+			name:         "runtime labels only narrow node labels",
 			nodeLabels:   []string{"小汽车", "自行车"},
 			activeLabels: []string{"人", "小汽车"},
-			want:         []string{"人", "小汽车"},
+			want:         []string{"小汽车"},
 		},
 		{
-			name:         "runtime labels apply without node defaults",
+			name:         "runtime labels cannot add labels when node has none",
 			activeLabels: []string{"人"},
-			want:         []string{"人"},
+			want:         []string{},
 		},
 		{
 			name:       "nil runtime labels fall back to node defaults",

@@ -9,12 +9,38 @@
     </div>
     <div v-if="banner" class="banner" :class="banner.type">{{ banner.text }}</div>
     <div class="card">
-      <div class="row" style="margin-bottom:12px">
-        <input class="search-box" v-model="q" placeholder="搜索名称 / 框架" />
+      <div class="list-filter-bar">
+        <div class="search-field">
+          <input class="search-box" v-model="q" placeholder="搜索名称 / 框架 / 版本 / 标签" />
+          <button v-if="q" type="button" class="search-clear" aria-label="清空关键词" @click="q = ''">×</button>
+        </div>
+        <select v-model="frameworkFilter" aria-label="按框架筛选">
+          <option value="all">全部框架</option>
+          <option v-for="fw in frameworkChoices" :key="fw" :value="fw">{{ fw }}</option>
+        </select>
+        <select v-model="accessFilter" aria-label="按接入方式筛选">
+          <option value="all">全部接入方式</option>
+          <option value="local">本地部署</option>
+          <option value="api">API 请求</option>
+        </select>
+        <select v-model="deployFilter" aria-label="按部署状态筛选">
+          <option value="all">全部部署状态</option>
+          <option value="running">运行中</option>
+          <option value="stopped">已停止</option>
+          <option value="not_deployed">未部署</option>
+          <option value="connected">已连通</option>
+          <option value="failed">失败</option>
+          <option value="not_connected">未接入</option>
+          <option value="untested">未测试</option>
+        </select>
+        <button v-if="hasModelFilter" type="button" class="btn ghost filter-reset" @click="resetModelFilters">重置</button>
         <span class="muted">共 {{ filtered.length }} 条</span>
       </div>
       <div v-if="loadError" class="banner error">{{ loadError }}</div>
-      <div v-else-if="!filtered.length" class="empty-state">暂无模型。点击「新增模型」登记。</div>
+      <div v-else-if="!filtered.length" class="empty-state">
+        <template v-if="items.length">没有符合条件的结果。<button type="button" class="btn ghost" @click="resetModelFilters">重置</button></template>
+        <template v-else>暂无模型。点击「新增模型」登记。</template>
+      </div>
       <table v-else>
         <thead><tr><th>名称</th><th>版本</th><th>框架</th><th>接入方式</th><th>部署/连接状态</th><th>标签映射</th><th>默认阈值</th><th>启用</th><th>操作</th></tr></thead>
         <tbody>
@@ -53,6 +79,13 @@
 
     <ModalDialog :open="open" :title="editingId ? '编辑模型' : '新增模型'" :saving="saving" @cancel="close" @confirm="save">
       <div class="form-grid">
+        <div class="full access-mode-field">
+          <div class="access-mode-label">接入方式</div>
+          <div class="access-switch" role="radiogroup" aria-label="接入方式">
+            <button type="button" role="radio" class="access-option" :class="{ active: form.access_mode !== 'api' }" :aria-checked="form.access_mode !== 'api'" @click="setAccessMode('local')">本地部署</button>
+            <button type="button" role="radio" class="access-option" :class="{ active: form.access_mode === 'api' }" :aria-checked="form.access_mode === 'api'" @click="setAccessMode('api')">API 请求</button>
+          </div>
+        </div>
         <label>名称<input v-model="form.name" /></label>
         <label>版本<input v-model="form.version" /></label>
         <label>框架
@@ -60,24 +93,23 @@
             <option v-for="opt in frameworkOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
           </select>
         </label>
-        <label>模型地址<input v-model="form.uri" placeholder="file:// 或 http(s)://" /></label>
-        <label class="full">接入方式
-          <span class="access-switch">
-            <label><input type="radio" value="local" v-model="form.access_mode" @change="onAccessModeChange" /> 本地部署</label>
-            <label><input type="radio" value="api" v-model="form.access_mode" @change="onAccessModeChange" /> API 请求</label>
-          </span>
-        </label>
         <template v-if="form.access_mode !== 'api'">
+          <label>模型地址<input v-model="form.uri" placeholder="file:// 或 http(s)://" /></label>
           <label>部署目标<input v-model="form.deploy_target" placeholder="本机 或 指定服务器名称/地址" /></label>
           <label>本地服务协议
             <select v-model="form.local_protocol">
               <option value="">自动</option>
-              <option value="grpc">gRPC（如 YOLO 推理服务）</option>
-              <option value="openai">OpenAI 兼容（vLLM）</option>
+              <option value="grpc">gRPC（本地 YOLO 推理服务）</option>
+              <option value="openai">本机 OpenAI 兼容服务（本地 vLLM）</option>
             </select>
           </label>
           <label class="full">本地服务地址<input v-model="form.local_endpoint" placeholder="例如 host.docker.internal:50051 或 http://host.docker.internal:8000" /></label>
-          <p class="muted full">模型文件或权重路径填写在上方「模型地址」。部署 / 启动会登记部署并探测本地服务；已有的 YOLO11n 本地实测服务只做关联，不会被停止。</p>
+          <p class="muted full">这里只配置本地部署的服务。模型文件或权重路径填写在「模型地址」。部署 / 启动会登记部署并探测本地服务；已有的 YOLO11n 本地实测服务只做关联，不会被停止。</p>
+          <label class="full">标签映射（person:人, car:车）<input v-model="mappingText" /></label>
+          <label class="full">默认阈值（人:0.5, 车:0.4）
+            <input v-model="thresholdText" />
+            <span class="field-hint">仅在流程编排和算法都没有设置该标签阈值时作为兜底，不会覆盖流程里设置的阈值。</span>
+          </label>
         </template>
         <template v-else>
           <label>API 协议
@@ -89,8 +121,6 @@
           <label class="full">API 地址<input v-model="form.api_base_url" placeholder="例如 http://host.docker.internal:8000" /></label>
           <label class="full">API 密钥（可选，保存后不回显）<input type="password" v-model="form.api_key" autocomplete="new-password" :placeholder="editingKeySet ? '已保存密钥，留空表示不修改' : '可留空'" /></label>
         </template>
-        <label class="full">标签映射（person:人, car:车）<input v-model="mappingText" /></label>
-        <label class="full">默认阈值（人:0.5, 车:0.4）<input v-model="thresholdText" /></label>
         <label class="full">说明<input v-model="form.description" /></label>
         <p v-if="formError" class="banner error full" style="margin:0">{{ formError }}</p>
       </div>
@@ -107,6 +137,9 @@ import { usePagination } from '../composables/usePagination'
 
 const items = ref<any[]>([])
 const q = ref('')
+const frameworkFilter = ref('all')
+const accessFilter = ref('all')
+const deployFilter = ref('all')
 const open = ref(false)
 const editingId = ref('')
 const saving = ref(false)
@@ -134,6 +167,11 @@ const frameworkOptions = computed(() => {
   }
   return base
 })
+function setAccessMode(mode: 'local' | 'api') {
+  if (form.access_mode === mode) return
+  form.access_mode = mode
+  onAccessModeChange()
+}
 function onAccessModeChange() {
   if (form.access_mode === 'api') {
     if (String(form.framework || '').toLowerCase() !== 'vllm') lastLocalFramework.value = form.framework || 'onnx'
@@ -190,12 +228,30 @@ async function test(m: any) {
   } catch (e: any) { show('error', e.message || String(e)) }
 }
 
+const frameworkChoices = computed(() => Array.from(new Set(items.value.map(m => String(m.framework || '')).filter(Boolean))).sort())
+const hasModelFilter = computed(() => !!q.value.trim() || frameworkFilter.value !== 'all' || accessFilter.value !== 'all' || deployFilter.value !== 'all')
+function resetModelFilters() {
+  q.value = ''
+  frameworkFilter.value = 'all'
+  accessFilter.value = 'all'
+  deployFilter.value = 'all'
+}
+function modelSearchText(m: any) {
+  const labels = m.label_mapping && typeof m.label_mapping === 'object' ? Object.entries(m.label_mapping).flat().join(' ') : ''
+  const classes = Array.isArray(m.class_labels) ? m.class_labels.join(' ') : ''
+  return [m.name, m.framework, m.version, labels, classes].map(v => String(v || '').toLowerCase()).join(' ')
+}
 const filtered = computed(() => {
   const s = q.value.trim().toLowerCase()
-  if (!s) return items.value
-  return items.value.filter(m =>
-    String(m.name || '').toLowerCase().includes(s) || String(m.framework || '').toLowerCase().includes(s)
-  )
+  return items.value.filter(m => {
+    if (frameworkFilter.value !== 'all' && String(m.framework || '') !== frameworkFilter.value) return false
+    const access = m.access_mode === 'api' ? 'api' : 'local'
+    if (accessFilter.value !== 'all' && access !== accessFilter.value) return false
+    const status = m.deploy_status || (access === 'api' ? 'untested' : 'not_deployed')
+    if (deployFilter.value !== 'all' && status !== deployFilter.value) return false
+    if (!s) return true
+    return modelSearchText(m).includes(s)
+  })
 })
 const pg = usePagination(filtered)
 const { page, pageSize, paged } = pg
@@ -334,7 +390,37 @@ onMounted(load)
 </script>
 
 <style scoped>
-.access-switch { display: flex; gap: 16px; }
+.field-hint { font-size: 12px; font-weight: 400; color: #64748b; line-height: 1.4; }
+.access-mode-field { display: flex; flex-direction: column; gap: 8px; }
+.access-mode-label { font-size: 13px; font-weight: 600; color: #334155; }
+.access-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  width: fit-content;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+.access-option {
+  border: 0;
+  background: transparent;
+  color: #475569;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 7px 18px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.access-option:hover { color: #0f172a; }
+.access-option.active {
+  background: #2563eb;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.28);
+}
+
 .tag.api { background: #ede9fe; color: #6d28d9; }
 .tag.local { background: #e0f2fe; color: #0369a1; }
 .tag.bad { background: #fee2e2; color: #b91c1c; }

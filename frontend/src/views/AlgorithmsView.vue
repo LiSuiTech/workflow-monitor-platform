@@ -9,12 +9,24 @@
     </div>
     <div v-if="banner" class="banner" :class="banner.type">{{ banner.text }}</div>
     <div class="card">
-      <div class="row" style="margin-bottom:12px">
-        <input class="search-box" v-model="q" placeholder="搜索名称 / 编码 / 标签" />
+      <div class="list-filter-bar">
+        <div class="search-field">
+          <input class="search-box" v-model="q" placeholder="搜索名称 / 编码 / 标签 / 模型" />
+          <button v-if="q" type="button" class="search-clear" aria-label="清空关键词" @click="q = ''">×</button>
+        </div>
+        <select v-model="enabledFilter" aria-label="按启用状态筛选">
+          <option value="all">全部启用状态</option>
+          <option value="enabled">已启用</option>
+          <option value="disabled">已停用</option>
+        </select>
+        <button v-if="q || enabledFilter !== 'all'" type="button" class="btn ghost filter-reset" @click="q = ''; enabledFilter = 'all'">重置</button>
         <span class="muted">共 {{ filtered.length }} 条</span>
       </div>
       <div v-if="loadError" class="banner error">{{ loadError }}</div>
-      <div v-else-if="!filtered.length" class="empty-state">暂无算法。点击「新增算法」登记。</div>
+      <div v-else-if="!filtered.length" class="empty-state">
+        <template v-if="items.length">没有符合条件的结果。<button type="button" class="btn ghost" @click="q = ''; enabledFilter = 'all'">重置</button></template>
+        <template v-else>暂无算法。点击「新增算法」登记。</template>
+      </div>
       <table v-else>
         <thead><tr><th>名称</th><th>编码</th><th>标签</th><th>模型</th><th>启用</th><th>操作</th></tr></thead>
         <tbody>
@@ -79,6 +91,7 @@ import { usePagination } from '../composables/usePagination'
 const items = ref<any[]>([])
 const models = ref<any[]>([])
 const q = ref('')
+const enabledFilter = ref('all')
 const open = ref(false)
 const rebindOpen = ref(false)
 const rebindTarget = ref<any | null>(null)
@@ -94,12 +107,15 @@ const form = reactive({ name: '', code: '', model_id: '', description: '' })
 
 const filtered = computed(() => {
   const s = q.value.trim().toLowerCase()
-  if (!s) return items.value
-  return items.value.filter(a =>
-    String(a.name || '').toLowerCase().includes(s) ||
-    String(a.code || '').toLowerCase().includes(s) ||
-    (a.labels || []).some((l: string) => String(l).toLowerCase().includes(s))
-  )
+  return items.value.filter(a => {
+    if (enabledFilter.value === 'enabled' && !a.enabled) return false
+    if (enabledFilter.value === 'disabled' && a.enabled) return false
+    if (!s) return true
+    return String(a.name || '').toLowerCase().includes(s) ||
+      String(a.code || '').toLowerCase().includes(s) ||
+      (a.labels || []).some((l: string) => String(l).toLowerCase().includes(s)) ||
+      String(modelName(a.model_id) || '').toLowerCase().includes(s)
+  })
 })
 const pg = usePagination(filtered)
 const { page, pageSize, paged } = pg

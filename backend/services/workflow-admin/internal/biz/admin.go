@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -19,6 +20,17 @@ import (
 // AdminUsecase P2/P3/P4/P5：算法、设备、模型、workflow 编排发布。
 type AdminUsecase struct {
 	store storage.Store
+	publishedNotifier PublishedWorkflowNotifier
+}
+
+// PublishedWorkflowNotifier tells runtime that a workflow was published so
+// running instances of that workflow can load the new version.
+type PublishedWorkflowNotifier interface {
+	NotifyWorkflowPublished(ctx context.Context, workflowID string) error
+}
+
+func (uc *AdminUsecase) SetPublishedWorkflowNotifier(n PublishedWorkflowNotifier) {
+	uc.publishedNotifier = n
 }
 
 // Store 暴露底层存储，供告警记录等扩展查询使用。
@@ -255,7 +267,61 @@ func (uc *AdminUsecase) SetDeviceEnabled(ctx context.Context, id string, enabled
 	if err := uc.store.SaveDevice(ctx, d); err != nil {
 		return nil, err
 	}
+	if !enabled {
+		if err := uc.stopRunningInstancesForDevice(ctx, id); err != nil {
+			return d, err
+		}
+	}
 	return d, nil
+}
+
+func runtimeBaseURL() string {
+	if v := strings.TrimSpace(os.Getenv("RUNTIME_BASE_URL")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return "http://workflow-runtime:8082"
+}
+
+func (uc *AdminUsecase) stopRunningInstancesForDevice(ctx context.Context, deviceID string) error {
+	items, err := uc.store.ListInstances(ctx)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	var errs []string
+	for _, inst := range items {
+		if inst.Status != domain.InstanceRunning {
+			continue
+		}
+		uses := false
+		for _, id := range inst.DeviceIDs {
+			if id == deviceID {
+				uses = true
+				break
+			}
+		}
+		if !uses {
+			continue
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, runtimeBaseURL()+"/api/v1/instances/"+inst.ID+"/stop", nil)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			errs = append(errs, fmt.Sprintf("停止任务 %s 失败：HTTP %d", inst.Name, resp.StatusCode))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("设备已停用，但停止关联任务失败：%s", strings.Join(errs, "；"))
+	}
+	return nil
 }
 
 func (uc *AdminUsecase) DeleteDevice(ctx context.Context, id string) error {
@@ -320,7 +386,8 @@ func (uc *AdminUsecase) PublishWorkflow(ctx context.Context, id string) (*domain
 	if err != nil {
 		return nil, err
 	}
-	wf.Graph = expandDetectThresholds(wf.Graph)
+	// Keep thresholds on the detection node. Do not insert an independent
+	// threshold node: validation rejects those, and label_detect applies per_label.
 	if err := validateGraph(wf.Graph); err != nil {
 		return nil, err
 	}
@@ -349,6 +416,12 @@ func (uc *AdminUsecase) PublishWorkflow(ctx context.Context, id string) (*domain
 	}
 	if err := uc.store.SaveWorkflowVersion(ctx, ver); err != nil {
 		return nil, err
+	}
+	// Running tasks of this workflow should use the version just published.
+	// A notify failure must not undo a successful publish; runtime also
+	// reconciles running instances against the latest published version.
+	if uc.publishedNotifier != nil {
+		_ = uc.publishedNotifier.NotifyWorkflowPublished(ctx, wf.ID)
 	}
 	return wf, nil
 }
@@ -420,9 +493,13 @@ func (uc *AdminUsecase) CreateWorkflowVersion(ctx context.Context, workflowID, n
 	if err := uc.store.SaveWorkflowVersion(ctx, ver); err != nil {
 		return nil, err
 	}
+	graphDiffers := graphChanged(wf.Graph, targetGraph)
 	wf.Graph = cloneGraph(targetGraph)
 	wf.Version = nextVer
 	wf.UpdatedAt = now
+	if graphDiffers && wf.Status == domain.WorkflowPublished {
+		wf.Status = domain.WorkflowDraft
+	}
 	if err := uc.store.SaveWorkflow(ctx, wf); err != nil {
 		return nil, err
 	}
@@ -438,9 +515,13 @@ func (uc *AdminUsecase) SwitchWorkflowVersion(ctx context.Context, workflowID, v
 	if err != nil {
 		return nil, nil, err
 	}
+	graphDiffers := graphChanged(wf.Graph, ver.Graph)
 	wf.Graph = cloneGraph(ver.Graph)
 	wf.Version = ver.Version
 	wf.UpdatedAt = time.Now().UTC()
+	if graphDiffers && wf.Status == domain.WorkflowPublished {
+		wf.Status = domain.WorkflowDraft
+	}
 	if err := uc.store.SaveWorkflow(ctx, wf); err != nil {
 		return nil, nil, err
 	}

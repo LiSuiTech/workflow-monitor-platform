@@ -44,6 +44,7 @@ type InferRequest struct {
 	Height          int                      `json:"height"`
 	RGB             []byte                   `json:"-"`
 	Geometry        *contracts.FrameGeometry `json:"geometry,omitempty"`
+	AerialTiles     bool `json:"-"`
 }
 
 // InferService P9 推理。按模型加载，不按算法拆服务。

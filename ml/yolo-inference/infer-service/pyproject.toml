@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "workflow-infer-service"
+version = "0.1.0"
+description = "Model-pooled ONNX Runtime gRPC inference service"
+requires-python = ">=3.11"
+dependencies = [
+  "grpcio>=1.62,<2",
+  "grpcio-health-checking>=1.62,<2",
+  "grpcio-tools>=1.62,<2",
+  "numpy>=1.26,<3",
+  "onnxruntime>=1.17,<2",
+  "Pillow>=10,<13",
+  "protobuf>=4.25,<7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "ruff>=0.6,<1"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/infer_service", "src/inference"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["src/inference"]

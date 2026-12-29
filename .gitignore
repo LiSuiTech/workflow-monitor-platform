@@ -19,6 +19,8 @@ minio.env
 *.p12
 __pycache__/
 *.pyc
+.venv*/
+_diag/
 .pytest_cache/
 .mypy_cache/
 dist/
@@ -29,3 +31,7 @@ backend/bin/
 bin/
 *.swp
 Thumbs.db
+testdata/videos/
+ml/yolo-inference/models/*.onnx
+ml/yolo-inference/models/*.pt
+*.bak-*

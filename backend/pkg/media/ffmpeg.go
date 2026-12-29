@@ -115,8 +115,12 @@ func (c DecoderConfig) Args() []string {
 		transport = "tcp"
 	}
 	args := []string{"-hide_banner", "-loglevel", "warning", "-nostdin"}
+	// Keep the decoder on the live edge. Default analysis and RTSP reorder
+	// buffers can hold several seconds before the first frames are emitted,
+	// and that delay stays in the pipe for the life of the stream.
+	args = append(args, "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "1000000", "-analyzeduration", "0")
 	if strings.HasPrefix(c.Source, "rtsp://") {
-		args = append(args, "-rtsp_transport", transport)
+		args = append(args, "-rtsp_transport", transport, "-reorder_queue_size", "0", "-max_delay", "0")
 	}
 	if c.InputFormat != "" {
 		args = append(args, "-f", c.InputFormat)

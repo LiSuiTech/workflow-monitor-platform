@@ -43,6 +43,8 @@ func main() {
 		helper.Fatalf("init store: %v", err)
 	}
 	uc := biz.NewAdminUsecase(store)
+	runtimeURL := env("RUNTIME_BASE_URL", "http://workflow-runtime:8082")
+	uc.SetPublishedWorkflowNotifier(biz.NewRuntimePublishNotifier(runtimeURL))
 	adminHTTP := service.NewAdminHTTP(uc)
 	adminHTTP.StartDashboardSampler()
 	httpSrv := server.NewHTTPServer(*addr, adminHTTP)

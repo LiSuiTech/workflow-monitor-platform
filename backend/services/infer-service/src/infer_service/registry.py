@@ -3,8 +3,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
+
+import numpy as np
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from infer_service.config import ModelSpec
@@ -20,6 +22,7 @@ class SessionHandle:
     session: Any
     provider: str
     semaphore: threading.Semaphore
+    run_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 class ModelRegistry:
@@ -27,10 +30,22 @@ class ModelRegistry:
         if max_loaded <= 0:
             raise ValueError("max_loaded must be positive")
         self._specs = {spec.model_id: spec for spec in specs}
+        self._aliases = {
+            alias: spec.model_id
+            for spec in specs
+            for alias in spec.aliases
+        }
         self._max_loaded = max_loaded
         self._sessions: OrderedDict[str, SessionHandle] = OrderedDict()
         self._lock = threading.RLock()
         self._session_factory = session_factory
+
+    def resolve(self, model_id: str) -> str:
+        if model_id in self._specs:
+            return model_id
+        if model_id in self._aliases:
+            return self._aliases[model_id]
+        raise KeyError(model_id)
 
     def infer(
         self,
@@ -44,6 +59,7 @@ class ModelRegistry:
         confidence_threshold: float,
         iou_threshold: float,
     ) -> tuple[list[dict], ModelSpec, str, int]:
+        model_id = self.resolve(model_id)
         if not 0 <= confidence_threshold <= 1 or not 0 < iou_threshold <= 1:
             raise ValueError("confidence_threshold must be in [0,1] and iou_threshold in (0,1]")
         handle = self._get_or_load(model_id)
@@ -52,7 +68,12 @@ class ModelRegistry:
         started = time.perf_counter_ns()
         with handle.semaphore:
             input_name = handle.session.get_inputs()[0].name
-            outputs = handle.session.run(None, {input_name: prepared.tensor})
+            # DirectML 融合节点不支持同一会话多线程并发 Run，强制串行提交（GPU 单块仅约 12ms）。
+            if handle.provider == "DmlExecutionProvider":
+                with handle.run_lock:
+                    outputs = handle.session.run(None, {input_name: prepared.tensor})
+            else:
+                outputs = handle.session.run(None, {input_name: prepared.tensor})
         elapsed_ms = (time.perf_counter_ns() - started) // 1_000_000
         detections = postprocess_yolo(
             outputs[0],
@@ -67,7 +88,7 @@ class ModelRegistry:
         return detections, handle.spec, handle.provider, elapsed_ms
 
     def warm(self, model_id: str) -> dict:
-        handle = self._get_or_load(model_id)
+        handle = self._get_or_load(self.resolve(model_id))
         return {
             "model_id": handle.spec.model_id,
             "version": handle.spec.version,
@@ -126,4 +147,13 @@ class ModelRegistry:
         options.intra_op_num_threads = 1
         factory = self._session_factory or ort.InferenceSession
         session = factory(str(spec.path), sess_options=options, providers=providers)
+        if providers[0] == "DmlExecutionProvider" and self._session_factory is None:
+            try:
+                input_name = session.get_inputs()[0].name
+                dummy = np.zeros((1, 3, spec.input_height, spec.input_width), dtype=np.float32)
+                session.run(None, {input_name: dummy})
+            except Exception as exc:
+                LOGGER.warning("DmlExecutionProvider warmup failed for %s (%s); falling back to CPU", spec.model_id, exc)
+                providers = ["CPUExecutionProvider"]
+                session = factory(str(spec.path), sess_options=options, providers=providers)
         return session, providers[0]

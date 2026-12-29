@@ -142,6 +142,8 @@ type ProcessFrameInput struct {
 	RawDetections []domain.Detection
 	// Defaults 模型/算法默认阈值
 	DefaultThresholds map[string]float64
+	AlgorithmDefaults map[string]map[string]float64
+	ModelDefaults map[string]map[string]float64
 	// Tracker 连续帧跟踪（按实例持有）
 	Tracker         *alarm.ConsecutiveTracker
 	MonitorHosts    []string
@@ -296,6 +298,12 @@ func (p *FrameProcessor) BuildInferPlan(inst *domain.WorkflowInstance, algorithm
 		lp, _ := NodeParamsOf[domain.LabelDetectParams](n)
 		algorithmID := lp.AlgorithmID
 		modelID := lp.ModelID
+		if ov, ok := inst.AlgorithmOverrides[n.ID]; ok && ov != "" {
+			algorithmID = ov
+		}
+		if a, ok := algorithms[algorithmID]; ok && !a.Enabled {
+			continue
+		}
 		if modelID == "" {
 			if a, ok := algorithms[lp.AlgorithmID]; ok {
 				modelID = a.ModelID
@@ -313,14 +321,19 @@ func (p *FrameProcessor) BuildInferPlan(inst *domain.WorkflowInstance, algorithm
 				modelID = a.ModelID
 			}
 		}
+		labels := effectiveInferLabels(n, inst.ActiveLabels)
+		if len(labels) == 0 {
+			labels = []string{noLabelRequested}
+		}
 		refs = append(refs, ports.InferNodeRef{
 			NodeID:      n.ID,
 			AlgorithmID: algorithmID,
 			ModelID:     modelID,
-			Labels:      lp.Labels,
+			Labels:      labels,
 		})
 	}
-	return p.Planner.Plan(refs, inst.ActiveLabels, inst.ModelOverrides)
+	// 标签已按检测节点配置（任务标签只能收窄）算好，规划器不再用任务标签覆盖。
+	return p.Planner.Plan(refs, nil, inst.ModelOverrides)
 }
 
 // Scheduler 多实例调度。逐帧处理走 RuleGo 规则链，不绕开。
