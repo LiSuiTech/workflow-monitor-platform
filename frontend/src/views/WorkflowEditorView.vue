@@ -252,10 +252,11 @@
       <aside v-else-if="selectedNode" class="wf-right-drawer config" :class="{ wide: selectedNode.type === 'param_judge' || selectedNode.type === 'multi_rule' || selectedNode.type === 'python_post' || selectedNode.type === 'vllm_judge' || selectedNode.type === 'prompt_call' || selectedNode.type === 'metric_threshold' || selectedNode.type === 'severity_map' || selectedNode.type === 'silence_window' }" @pointerdown.stop>
         <div class="wf-drawer-head">
           <span class="wf-drawer-title">{{ displayTitle(selectedNode) }}</span>
-          <button class="wf-icon-btn sm" type="button" @click="selectedNodeId = null">×</button>
+          <button class="wf-icon-btn sm" type="button" @click="closeNodeParams">×</button>
         </div>
         <div class="wf-drawer-body">
           <NodeParamsForm
+            ref="paramFormRef"
             :key="selectedNode.id"
             :type="selectedNode.type"
             v-model="selectedNode.params"
@@ -401,7 +402,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import NodeParamsForm from '../components/NodeParamsForm.vue'
@@ -463,6 +464,7 @@ const scene = computed<'video' | 'server'>(() => {
 const isServerFlow = computed(() => scene.value === 'server')
 
 function switchScene(next: 'video' | 'server') {
+  flushCurrentForm()
   sceneOverride.value = next
   ;(wf.value.graph as any).scene = next
   const input = wf.value.graph.nodes.find((n) => isInputNodeType(n.type))
@@ -629,10 +631,13 @@ const filteredPickerItems = computed(() => {
 let draggingNode: WorkflowNode | null = null
 let dragOrigin = { mx: 0, my: 0, nx: 0, ny: 0 }
 
+function sanitizeRuleKey(s: string): string {
+  return [...s].map((ch) => (ch.codePointAt(0)! > 127 || /[A-Za-z0-9_]/.test(ch) ? ch : '_')).join('')
+}
 function ruleOutlets(node: WorkflowNode): { handle: string; label: string }[] {
   const rules = Array.isArray(node.params?.rules) ? node.params.rules : []
   const outs = rules.map((r: any, i: number) => {
-    const id = String(r.id || `r${i + 1}`).replace(/[^A-Za-z0-9_]/g, '_')
+    const id = sanitizeRuleKey(String(r.id || `r${i + 1}`))
     return { handle: 'rule_' + id, label: `${r.name || '规则 ' + (i + 1)}（P${r.priority ?? 0}）` }
   })
   outs.push({ handle: 'default', label: '默认（都不命中）' })
@@ -697,6 +702,7 @@ function screenToCanvas(clientX: number, clientY: number) {
 }
 
 function onCanvasDown(ev: PointerEvent) {
+  if (selectedNodeId.value) flushCurrentForm()
   selectedNodeId.value = null
   selectedEdgeId.value = null
   pickerOpen.value = false
@@ -753,11 +759,27 @@ function zoomBy(delta: number) {
 }
 
 function onNodeDown(ev: PointerEvent, node: WorkflowNode) {
+  if (selectedNodeId.value && selectedNodeId.value !== node.id) flushCurrentForm()
   selectedEdgeId.value = null
   selectedNodeId.value = node.id
   pickerOpen.value = false
   draggingNode = node
   dragOrigin = { mx: ev.clientX, my: ev.clientY, nx: node.position.x, ny: node.position.y }
+}
+
+function onWindowPointerMove(ev: PointerEvent) {
+  if (draggingNode || connectingFrom.value || isPanning.value) onCanvasMove(ev)
+}
+function onWindowPointerUp(ev: PointerEvent) {
+  draggingNode = null
+  isPanning.value = false
+  if (!connectingFrom.value) return
+  const target = ev.target as Node | null
+  if (target && canvasEl.value && canvasEl.value.contains(target)) return
+  onCanvasUp(ev)
+}
+function onWindowPointerCancel() {
+  onCanvasCancel()
 }
 
 function onNodeUp(_ev: PointerEvent, target: WorkflowNode) {
@@ -776,7 +798,7 @@ function onPlusClick(node: WorkflowNode, handle = '') {
   // 拖到已有节点完成连线后不再弹窗；拖到空白处已在 onCanvasUp 里弹窗
   if (connectingLandedOnNode) { connectingLandedOnNode = false; connectingFrom.value = null; return }
   connectingFrom.value = null
-  if (pickerOpen.value && chainFromNodeId.value === node.id) return
+  if (pickerOpen.value && chainFromNodeId.value === node.id && (chainFromHandle.value || '') === (handle || '')) return
   openPicker(node.id, handle)
 }
 
@@ -801,13 +823,38 @@ function hasAlgoUpstream(nodeId: string, seen = new Set<string>()): boolean {
   return false
 }
 
-function tryConnect(src: WorkflowNode, dst: WorkflowNode, handle = '') {
-  if (isInputNodeType(dst.type)) { showToast('不能连线指向输入源', 'err'); return }
-  if (isTerminalNodeType(src.type)) { showToast('输出节点不能再连接下游', 'err'); return }
-  if (wf.value.graph.edges.some((e) => e.source === src.id && e.target === dst.id && (e.source_handle || '') === (handle || ''))) return
+function canReachNode(fromId: string, toId: string): boolean {
+  if (fromId === toId) return true
+  const seen = new Set<string>([fromId])
+  const queue = [fromId]
+  while (queue.length) {
+    const cur = queue.shift()!
+    for (const e of wf.value.graph.edges) {
+      if (e.source !== cur) continue
+      if (e.target === toId) return true
+      if (!seen.has(e.target)) {
+        seen.add(e.target)
+        queue.push(e.target)
+      }
+    }
+  }
+  return false
+}
+
+function tryConnect(src: WorkflowNode, dst: WorkflowNode, handle = ''): boolean {
+  if (isInputNodeType(dst.type)) { showToast('不能连线指向输入源', 'err'); return false }
+  if (isTerminalNodeType(src.type)) { showToast('输出节点不能再连接下游', 'err'); return false }
+  if (wf.value.graph.edges.some((e) => e.source === src.id && e.target === dst.id && (e.source_handle || '') === (handle || ''))) {
+    showToast('重复连线：该出口到目标节点的连线已存在', 'err')
+    return false
+  }
+  if (src.id === dst.id || canReachNode(dst.id, src.id)) {
+    showToast('该连线会形成环路，流程图不允许循环连接', 'err')
+    return false
+  }
   if (dst.type === 'label_detect' && hasAlgoUpstream(src.id)) {
     showToast('推理节点后面不能再接推理节点，请从输入源分叉', 'err')
-    return
+    return false
   }
   const edge: WorkflowEdge = {
     id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -816,6 +863,7 @@ function tryConnect(src: WorkflowNode, dst: WorkflowNode, handle = '') {
   }
   if (handle) edge.source_handle = handle
   wf.value.graph.edges.push(edge)
+  return true
 }
 
 function addNodeFromCatalog(item: CatalogItem, fromNodeId: string | null) {
@@ -860,11 +908,13 @@ function addNodeFromCatalog(item: CatalogItem, fromNodeId: string | null) {
   }
   chainDropPos.value = null
   pickerOpen.value = false
+  if (selectedNodeId.value && selectedNodeId.value !== newNode.id) flushCurrentForm()
   selectedNodeId.value = newNode.id
   selectedEdgeId.value = null
 }
 
 function selectEdge(id: string) {
+  if (selectedNodeId.value) flushCurrentForm()
   selectedEdgeId.value = id
   selectedNodeId.value = null
 }
@@ -917,22 +967,41 @@ function autoLayout() {
       if ((indeg.get(v) || 0) <= 0) queue.push(v)
     }
   }
+  for (let pass = 0; pass < nodes.length; pass++) {
+    const pending = nodes.filter((n) => !layer.has(n.id))
+    if (!pending.length) break
+    let progressed = false
+    for (const n of pending) {
+      const predLayers = edges.filter((e) => e.target === n.id && layer.has(e.source)).map((e) => layer.get(e.source)!)
+      if (predLayers.length) {
+        layer.set(n.id, Math.max(...predLayers) + 1)
+        progressed = true
+      }
+    }
+    if (!progressed) layer.set(pending[0].id, 0)
+  }
   const cols = new Map<number, WorkflowNode[]>()
   for (const n of nodes) {
     const c = layer.get(n.id) ?? 0
     if (!cols.has(c)) cols.set(c, [])
     cols.get(c)!.push(n)
   }
-  const maxRows = Math.max(...Array.from(cols.values()).map((a) => a.length), 1)
-  const centerY = (maxRows * 165) / 2
+  const gapY = 48
+  const colHeights = new Map<number, number>()
   for (const [c, list] of cols.entries()) {
-    const totalH = (list.length - 1) * 165
-    list.forEach((n, idx) => {
+    const totalH = list.reduce((sum, n) => sum + nodeHeight(n), 0) + gapY * Math.max(0, list.length - 1)
+    colHeights.set(c, totalH)
+  }
+  const maxColH = Math.max(...Array.from(colHeights.values()), 1)
+  for (const [c, list] of cols.entries()) {
+    let y = 40 + (maxColH - (colHeights.get(c) || 0)) / 2
+    for (const n of list) {
       n.position = {
         x: 60 + c * 330,
-        y: Math.round(centerY - totalH / 2 + idx * 165),
+        y: Math.round(y),
       }
-    })
+      y += nodeHeight(n) + gapY
+    }
   }
   fitView()
 }
@@ -955,15 +1024,54 @@ function fitView() {
   pan.y = Math.round((rect.height - gh * scale.value) / 2 - minY * scale.value)
 }
 
+const paramFormRef = ref<{ apply: () => void } | null>(null)
+let flushingForm = false
+
+function flushCurrentForm() {
+  if (!paramFormRef.value) return
+  flushingForm = true
+  try {
+    paramFormRef.value.apply()
+  } finally {
+    flushingForm = false
+  }
+}
+function closeNodeParams() {
+  flushCurrentForm()
+  selectedNodeId.value = null
+}
+function pruneStaleRuleEdges() {
+  const nodesById = new Map(wf.value.graph.nodes.map((n) => [n.id, n]))
+  wf.value.graph.edges = wf.value.graph.edges.filter((e) => {
+    const src = nodesById.get(e.source)
+    if (!src || src.type !== 'multi_rule') return true
+    const h = e.source_handle || ''
+    if (!h.startsWith('rule_')) return true
+    const valid = new Set(ruleOutlets(src).map((o) => o.handle))
+    return valid.has(h)
+  })
+}
+
+let savedSnapshot = ''
+function snapshotOf(w: Workflow): string {
+  return JSON.stringify({ name: w.name, device_type: w.device_type, graph: w.graph })
+}
+function markSavedSnapshot() {
+  savedSnapshot = snapshotOf(wf.value)
+}
+
 function onParamsApplied() {
-  showToast('节点参数已更新（记得保存草稿或版本）')
+  pruneStaleRuleEdges()
+  if (!flushingForm) showToast('节点参数已更新（记得保存草稿或版本）')
 }
 
 async function saveDraft() {
+  flushCurrentForm()
   saving.value = true
   try {
     const out = await api.saveWorkflow(wf.value)
     wf.value = out
+    markSavedSnapshot()
     showToast('草稿已保存')
   } catch (e: any) {
     showToast(e?.message || '保存失败', 'err')
@@ -973,11 +1081,13 @@ async function saveDraft() {
 }
 
 async function publishFlow() {
+  flushCurrentForm()
   saving.value = true
   try {
     await api.saveWorkflow(wf.value)
     const out = await api.publishWorkflow(props.id)
     wf.value = out
+    markSavedSnapshot()
     await Promise.all([loadVersions(), loadEditorBindings()])
     showToast('流程已发布')
   } catch (e: any) {
@@ -999,9 +1109,13 @@ const renameName = ref('')
 const renameDesc = ref('')
 
 const currentVersionLabel = computed(() => {
-  const cur = versions.value.find((v) => v.is_current)
-  if (cur?.name) return cur.name
-  return `v${wf.value.version || 1}`
+  const pubVers = versions.value
+    .filter((v: any) => v.published_at && !String(v.published_at).startsWith('0001'))
+    .sort((a: any, b: any) => b.version - a.version)
+  const latestPub = pubVers[0]
+  if (wf.value.status === 'published' && latestPub) return `v${latestPub.version} · 已发布`
+  if (latestPub) return `草稿 v${wf.value.version || 1}（线上 v${latestPub.version}）`
+  return `v${wf.value.version || 1} · 草稿`
 })
 
 async function loadVersions() {
@@ -1029,6 +1143,7 @@ function openSaveVersionModal() {
 }
 
 async function confirmSaveVersion() {
+  flushCurrentForm()
   saving.value = true
   try {
     await api.createWorkflowVersion(props.id, {
@@ -1039,6 +1154,7 @@ async function confirmSaveVersion() {
     saveVerModalOpen.value = false
     const latest = await api.getWorkflow(props.id)
     wf.value = latest
+    markSavedSnapshot()
     await loadVersions()
     showToast('新版本已保存')
   } catch (e: any) {
@@ -1049,14 +1165,18 @@ async function confirmSaveVersion() {
 }
 
 async function switchToVersion(v: WorkflowVersion) {
+  if (!window.confirm('切换版本会用所选历史版本覆盖当前画布草稿，未保存的修改将丢失。确认切换？')) return
   try {
     const res = await api.switchWorkflowVersion(props.id, v.id)
+    sceneOverride.value = null
     if (res?.workflow) {
       wf.value = res.workflow
     } else {
       wf.value = await api.getWorkflow(props.id)
     }
     selectedNodeId.value = null
+    selectedEdgeId.value = null
+    markSavedSnapshot()
     await loadVersions()
     fitView()
     showToast(`已切换至「${v.name || 'v' + v.version}」`)
@@ -1112,8 +1232,21 @@ function formatBeijingTime(iso?: string): string {
 }
 
 function goBack() {
+  flushCurrentForm()
+  if (snapshotOf(wf.value) !== savedSnapshot && !window.confirm('当前有未保存的画布修改，离开后修改将丢失。确认返回列表？')) return
   router.push('/workflows')
 }
+
+onMounted(() => {
+  window.addEventListener('pointermove', onWindowPointerMove)
+  window.addEventListener('pointerup', onWindowPointerUp)
+  window.addEventListener('pointercancel', onWindowPointerCancel)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('pointermove', onWindowPointerMove)
+  window.removeEventListener('pointerup', onWindowPointerUp)
+  window.removeEventListener('pointercancel', onWindowPointerCancel)
+})
 
 onMounted(async () => {
   try {
@@ -1126,6 +1259,7 @@ onMounted(async () => {
       if (!n.params) n.params = {}
     }
     wf.value = data
+    markSavedSnapshot()
     await Promise.all([loadVersions(), loadEditorBindings()])
     requestAnimationFrame(() => fitView())
   } catch (e: any) {

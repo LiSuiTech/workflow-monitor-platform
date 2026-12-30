@@ -3,6 +3,9 @@ package service
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	khttp "github.com/go-kratos/kratos/v2/transport/http"
@@ -44,22 +47,28 @@ func (h *RuntimeHTTP) liveMJPEG(annotated bool) func(khttp.Context) error {
 		}
 		reqCtx := ctx.Request().Context()
 		id := pathID(ctx)
-		const minPushGap = 15 * time.Millisecond
+		maxFPS := 15.0
+		if v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv("LIVE_MJPEG_MAX_FPS")), 64); err == nil && v > 0 {
+			maxFPS = v
+		}
+		frameGap := time.Duration(float64(time.Second) / maxFPS)
 		var lastSeq uint64
-		var lastPush time.Time
+		var nextPush time.Time
 		for {
 			jpeg, seq, err := h.uc.LiveJPEGWaitProfile(reqCtx, id, annotated, ctx.Query().Get("profile"), lastSeq)
 			if err != nil {
 				return nil
 			}
 			lastSeq = seq
-			if !lastPush.IsZero() {
-				if wait := minPushGap - time.Since(lastPush); wait > 0 {
-					select {
-					case <-reqCtx.Done():
-						return nil
-					case <-time.After(wait):
-					}
+			now := time.Now()
+			if nextPush.IsZero() || now.Sub(nextPush) > 2*frameGap {
+				nextPush = now
+			}
+			if wait := nextPush.Sub(now); wait > 0 {
+				select {
+				case <-reqCtx.Done():
+					return nil
+				case <-time.After(wait):
 				}
 			}
 			if _, err := fmt.Fprintf(w, "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(jpeg)); err != nil {
@@ -74,7 +83,7 @@ func (h *RuntimeHTTP) liveMJPEG(annotated bool) func(khttp.Context) error {
 			if flusher != nil {
 				flusher.Flush()
 			}
-			lastPush = time.Now()
+			nextPush = time.Now().Add(frameGap)
 		}
 	}
 }

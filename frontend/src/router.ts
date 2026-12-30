@@ -10,6 +10,7 @@ import InstancesView from './views/InstancesView.vue'
 import LiveMonitorView from './views/LiveMonitorView.vue'
 import AlarmsView from './views/AlarmsView.vue'
 import DashboardView from './views/DashboardView.vue'
+import TrainingView from './views/TrainingView.vue'
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -18,6 +19,7 @@ export const router = createRouter({
     { path: '/dashboard', component: DashboardView },
     { path: '/settings', component: PlatformSettingsView },
     { path: '/models', component: ModelsView },
+    { path: '/training', component: TrainingView },
     { path: '/algorithms', component: AlgorithmsView },
     { path: '/devices', component: DevicesView },
     { path: '/push-targets', component: PushTargetsView },

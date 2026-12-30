@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -130,30 +131,56 @@ func (r *RuleChainRunner) Process(in ProcessFrameInput) (domain.FrameResult, Fra
 	raw, _ := json.Marshal(payload)
 	msg := types.NewMsg(0, "WM_FRAME", types.JSON, types.NewMetadata(), string(raw))
 
+	// 规则链可能有多个叶子分支：收集全部 OnEnd 回调，在 OnMsgAndWait 返回后统一合并。
+	// RuleGo 中各分支 OnEnd 回调在 childDone 之前同步执行完，因此 OnMsgAndWait 返回后回调已全部结束。
+	type endOutcome struct {
+		msg types.RuleMsg
+		err error
+	}
 	var (
-		finalMsg types.RuleMsg
-		finalErr error
-		done     = make(chan struct{})
-		once     sync.Once
+		cbMu     sync.Mutex
+		outcomes []endOutcome
 	)
 	eng.OnMsgAndWait(msg, types.WithOnEnd(func(_ types.RuleContext, m types.RuleMsg, err error, _ string) {
-		once.Do(func() {
-			finalMsg = m
-			finalErr = err
-			close(done)
-		})
+		cbMu.Lock()
+		outcomes = append(outcomes, endOutcome{msg: m, err: err})
+		cbMu.Unlock()
 	}))
-	<-done
-	if finalErr != nil {
-		return empty, FramePayload{}, finalErr
+	cbMu.Lock()
+	collected := append([]endOutcome(nil), outcomes...)
+	cbMu.Unlock()
+	if len(collected) == 0 {
+		return empty, FramePayload{}, fmt.Errorf("rulego execution finished without end callback")
 	}
 
-	outPayload, err := decodePayload(finalMsg)
-	if err != nil {
-		return empty, FramePayload{}, fmt.Errorf("decode rulego result: %w", err)
+	payloads := make([]FramePayload, 0, len(collected))
+	branchErrs := make([]error, 0)
+	for _, oc := range collected {
+		if oc.err != nil {
+			branchErrs = append(branchErrs, oc.err)
+			continue
+		}
+		p, derr := decodePayload(oc.msg)
+		if derr != nil {
+			branchErrs = append(branchErrs, fmt.Errorf("decode rulego result: %w", derr))
+			continue
+		}
+		payloads = append(payloads, p)
 	}
+	if len(payloads) == 0 {
+		return empty, FramePayload{}, errors.Join(branchErrs...)
+	}
+	outPayload := mergeBranchPayloads(payloads)
 	if !outPayload.ViaRuleGo || len(outPayload.ExecPath) == 0 {
 		return empty, outPayload, fmt.Errorf("frame did not pass through RuleGo components")
+	}
+	if len(branchErrs) > 0 {
+		// 部分分支失败时仍保留成功分支的检测/告警：分支错误记录到 metadata，不返回顶层 error 中断后续推送。
+		errTexts := make([]string, 0, len(branchErrs))
+		for _, e := range branchErrs {
+			errTexts = append(errTexts, e.Error())
+		}
+		ensureMeta(&outPayload)["rule_branch_errors"] = errTexts
 	}
 
 	// 强制告警策略：不论图中是否还有 alarm_gate 节点，都只在范围打开且命中时告警，并在保存前按冷却过滤。
@@ -192,4 +219,112 @@ func (r *RuleChainRunner) Process(in ProcessFrameInput) (domain.FrameResult, Fra
 		MappingError: outPayload.MappingError,
 	}
 	return res, outPayload, nil
+}
+
+// mergeBranchPayloads 合并多分支终态载荷：Detections/Alarms 合并去重，ExecPath 按序合并去重，Metadata 合并。
+func mergeBranchPayloads(payloads []FramePayload) FramePayload {
+	// 以 annotated_stream 汇点收尾的是标注直播旁路，其 Detections 是旁路分叉处的未过滤结果，
+	// 主链路有其它终态分支时不把旁路载荷当主基准或混入旁路 Detections；若全是直播旁路（纯推流图）则照常返回。
+	detPayloads := make([]FramePayload, 0, len(payloads))
+	for _, p := range payloads {
+		if len(p.ExecPath) > 0 && p.ExecPath[len(p.ExecPath)-1] == "wm/annotated_stream" {
+			continue
+		}
+		detPayloads = append(detPayloads, p)
+	}
+	if len(detPayloads) == 0 {
+		detPayloads = payloads
+	}
+
+	out := detPayloads[0]
+	out.Detections = append([]domain.Detection(nil), out.Detections...)
+	out.Alarms = append([]domain.AlarmEvent(nil), out.Alarms...)
+	meta := make(map[string]any, len(out.Metadata))
+	for k, v := range out.Metadata {
+		meta[k] = v
+	}
+	out.Metadata = meta
+
+	execPath := append([]string(nil), detPayloads[0].ExecPath...)
+	viaRuleGo := out.ViaRuleGo
+	mappingOK, mappingErr := out.MappingOK, out.MappingError
+	for i := 1; i < len(detPayloads); i++ {
+		p := detPayloads[i]
+		out.Detections = append(out.Detections, p.Detections...)
+		out.Alarms = append(out.Alarms, p.Alarms...)
+		if !p.MappingOK {
+			mappingOK = false
+			if mappingErr == "" {
+				mappingErr = p.MappingError
+			}
+		}
+	}
+	// ExecPath、Metadata、ViaRuleGo 覆盖全部成功分支（含直播旁路），证明各分支均走过规则链。
+	for _, p := range payloads {
+		execPath = append(execPath, p.ExecPath...)
+		viaRuleGo = viaRuleGo || p.ViaRuleGo
+		for k, v := range p.Metadata {
+			if _, exists := out.Metadata[k]; !exists {
+				out.Metadata[k] = v
+			}
+		}
+	}
+	out.ExecPath = dedupStrings(execPath)
+	out.ViaRuleGo = viaRuleGo
+	out.MappingOK = mappingOK
+	out.MappingError = mappingErr
+	out.Detections = dedupDetections(out.Detections)
+	out.Alarms = dedupAlarms(out.Alarms)
+	return out
+}
+
+func dedupStrings(in []string) []string {
+	if len(in) < 2 {
+		return in
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func dedupDetections(in []domain.Detection) []domain.Detection {
+	if len(in) < 2 {
+		return in
+	}
+	seen := map[string]bool{}
+	out := make([]domain.Detection, 0, len(in))
+	for _, d := range in {
+		b, _ := json.Marshal(d)
+		key := string(b)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func dedupAlarms(in []domain.AlarmEvent) []domain.AlarmEvent {
+	if len(in) < 2 {
+		return in
+	}
+	seen := map[string]bool{}
+	out := make([]domain.AlarmEvent, 0, len(in))
+	for _, a := range in {
+		keyAlarm := a
+		keyAlarm.ID = "" // 同一目标不同分支生成的告警 ID 不同，按业务字段去重、保留首个 ID
+		b, _ := json.Marshal(keyAlarm)
+		key := string(b)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, a)
+		}
+	}
+	return out
 }

@@ -2,7 +2,9 @@ package biz
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +36,16 @@ type RuntimeUsecase struct {
 	reloadLocks map[string]*sync.Mutex
 	mergers     map[string]*merge.Merger
 	live        *liveHub
+
+	cfgCacheMu       sync.Mutex
+	cfgCacheAt       time.Time
+	cfgCacheKey      string
+	cachedAlgorithms []domain.Algorithm
+	cachedDefaults   map[string]float64
+	cachedAlgDef     map[string]map[string]float64
+	cachedModelDef   map[string]map[string]float64
+	cachedLabelMaps  map[string]map[string]string
+	cachedAerial     bool
 }
 
 func NewRuntimeUsecase(store storage.Store, state storage.RuntimeState) *RuntimeUsecase {
@@ -48,12 +60,21 @@ func NewRuntimeUsecase(store storage.Store, state storage.RuntimeState) *Runtime
 func (uc *RuntimeUsecase) Scheduler() *engine.Scheduler { return uc.scheduler }
 
 func (uc *RuntimeUsecase) resolvePublished(ctx context.Context, workflowID string) (id string, ver int, graph domain.WorkflowGraph, err error) {
-	if v, e := uc.store.GetLatestPublishedVersion(ctx, workflowID); e == nil && v != nil {
-		return v.WorkflowID, v.Version, v.Graph, nil
-	}
+	// 主表必须存在：流程删除后即使残留版本快照也不能再启动实例。
 	wf, e := uc.store.GetWorkflow(ctx, workflowID)
 	if e != nil {
 		return "", 0, domain.WorkflowGraph{}, e
+	}
+	if wf == nil {
+		return "", 0, domain.WorkflowGraph{}, fmt.Errorf("workflow %s not found", workflowID)
+	}
+	// 从未发布过的草稿（无 PublishedAt 且状态非 published）直接拒绝。
+	if wf.Status != domain.WorkflowPublished && wf.PublishedAt == nil {
+		return "", 0, domain.WorkflowGraph{}, fmt.Errorf("workflow %s is not published", workflowID)
+	}
+	// 只返回真正已发布的快照；工作副本处于草稿或版本号被未发布快照抬高时，也不使用草稿快照。
+	if v, e := uc.store.GetLatestPublishedVersion(ctx, workflowID); e == nil && v != nil && !v.PublishedAt.IsZero() {
+		return v.WorkflowID, v.Version, v.Graph, nil
 	}
 	if wf.Status != domain.WorkflowPublished {
 		return "", 0, domain.WorkflowGraph{}, fmt.Errorf("workflow %s is not published", workflowID)
@@ -183,8 +204,7 @@ func (uc *RuntimeUsecase) SetScope(ctx context.Context, instanceID string, open 
 }
 
 func (uc *RuntimeUsecase) SwitchWorkflow(ctx context.Context, instanceID, workflowID string) (*domain.WorkflowInstance, error) {
-	inst, err := uc.mustRunning(ctx, instanceID)
-	if err != nil {
+	if _, err := uc.mustRunning(ctx, instanceID); err != nil {
 		return nil, err
 	}
 	wfID, wfVer, graph, err := uc.resolvePublished(ctx, workflowID)
@@ -194,18 +214,42 @@ func (uc *RuntimeUsecase) SwitchWorkflow(ctx context.Context, instanceID, workfl
 	reload := uc.reloadLock(instanceID)
 	reload.Lock()
 	defer reload.Unlock()
-	inst.WorkflowID = wfID
-	inst.WorkflowVer = wfVer
-	inst.GraphSnapshot = cloneGraph(graph)
-	inst.UpdatedAt = time.Now().UTC()
-	if err := uc.persist(ctx, inst); err != nil {
+
+	oldInst, err := uc.GetInstance(ctx, instanceID)
+	if err != nil {
 		return nil, err
 	}
+	if oldInst.Status != domain.InstanceRunning {
+		return nil, fmt.Errorf("instance %s is not running", instanceID)
+	}
+	next := *oldInst
+	next.WorkflowID = wfID
+	next.WorkflowVer = wfVer
+	next.GraphSnapshot = cloneGraph(graph)
+	if wfID != oldInst.WorkflowID {
+		next.ModelOverrides = nil
+		next.AlgorithmOverrides = nil
+	}
+	next.UpdatedAt = time.Now().UTC()
+
+	// 先在临时快照上启动新 worker，成功后再持久化；失败则恢复原 worker，避免实例假运行或半更新。
 	uc.stopWorkers(instanceID)
-	if err := uc.startWorkers(inst); err != nil {
+	if err := uc.startWorkers(&next); err != nil {
+		if rbErr := uc.startWorkers(oldInst); rbErr != nil {
+			failed := *oldInst
+			failed.Status = domain.InstanceFailed
+			failed.UpdatedAt = time.Now().UTC()
+			_ = uc.persist(ctx, &failed)
+			return nil, errors.Join(err, fmt.Errorf("rollback previous workflow workers: %w", rbErr))
+		}
 		return nil, err
 	}
-	return inst, nil
+	if err := uc.persist(ctx, &next); err != nil {
+		uc.stopWorkers(instanceID)
+		_ = uc.startWorkers(oldInst)
+		return nil, err
+	}
+	return &next, nil
 }
 
 func (uc *RuntimeUsecase) SwitchModel(ctx context.Context, instanceID, targetID, modelID string) error {
@@ -213,18 +257,41 @@ func (uc *RuntimeUsecase) SwitchModel(ctx context.Context, instanceID, targetID,
 	if err != nil {
 		return err
 	}
-	if _, err := uc.store.GetModel(ctx, modelID); err != nil {
+	m, err := uc.store.GetModel(ctx, modelID)
+	if err != nil {
 		return err
 	}
-	if inst.ModelOverrides == nil {
-		inst.ModelOverrides = map[string]string{}
+	if m == nil || !m.Enabled {
+		return fmt.Errorf("模型 %s 已停用，不能切换", modelID)
 	}
-	inst.ModelOverrides[targetID] = modelID
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return fmt.Errorf("target_id is required")
+	}
+	// BuildInferPlan / ModelBatchPlanner 支持以节点 ID 或算法 ID 作为 ModelOverrides 的 key。
+	validTarget := false
+	for _, n := range inst.GraphSnapshot.Nodes {
+		if n.ID == targetID {
+			validTarget = true
+			break
+		}
+	}
+	if !validTarget {
+		if a, aerr := uc.store.GetAlgorithm(ctx, targetID); aerr == nil && a != nil {
+			validTarget = true
+		}
+	}
+	if !validTarget {
+		return fmt.Errorf("切换目标 %s 不在当前流程节点或算法中", targetID)
+	}
+	overrides := copyStringMap(inst.ModelOverrides)
+	overrides[targetID] = modelID
+	inst.ModelOverrides = overrides
 	inst.UpdatedAt = time.Now().UTC()
 	if err := uc.persist(ctx, inst); err != nil {
 		return err
 	}
-	return uc.state.SetModelOverrides(ctx, instanceID, inst.ModelOverrides)
+	return uc.state.SetModelOverrides(ctx, instanceID, copyStringMap(overrides))
 }
 
 func (uc *RuntimeUsecase) SwitchAlgorithm(ctx context.Context, instanceID, nodeID, algorithmID string) error {
@@ -235,12 +302,19 @@ func (uc *RuntimeUsecase) SwitchAlgorithm(ctx context.Context, instanceID, nodeI
 	if _, err := uc.store.GetAlgorithm(ctx, algorithmID); err != nil {
 		return err
 	}
-	if inst.AlgorithmOverrides == nil {
-		inst.AlgorithmOverrides = map[string]string{}
-	}
-	inst.AlgorithmOverrides[nodeID] = algorithmID
+	overrides := copyStringMap(inst.AlgorithmOverrides)
+	overrides[nodeID] = algorithmID
+	inst.AlgorithmOverrides = overrides
 	inst.UpdatedAt = time.Now().UTC()
 	return uc.persist(ctx, inst)
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in)+1)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // IngestDetections 供测试与对接：注入一帧检测结果，走 RuleGo 规则链（阈值/ROI/告警门控）。

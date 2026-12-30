@@ -41,11 +41,32 @@ class ModelRegistry:
         self._session_factory = session_factory
 
     def resolve(self, model_id: str) -> str:
-        if model_id in self._specs:
-            return model_id
-        if model_id in self._aliases:
-            return self._aliases[model_id]
+        with self._lock:
+            if model_id in self._specs:
+                return model_id
+            if model_id in self._aliases:
+                return self._aliases[model_id]
         raise KeyError(model_id)
+
+    def reload_specs(self, specs: tuple[ModelSpec, ...]) -> None:
+        with self._lock:
+            self._specs = {spec.model_id: spec for spec in specs}
+            self._aliases = {
+                alias: spec.model_id
+                for spec in specs
+                for alias in spec.aliases
+            }
+            for key in list(self._sessions):
+                spec = self._specs.get(key)
+                handle = self._sessions[key]
+                if spec is None or (
+                    spec.path != handle.spec.path
+                    or spec.version != handle.spec.version
+                    or spec.labels != handle.spec.labels
+                    or spec.input_width != handle.spec.input_width
+                    or spec.input_height != handle.spec.input_height
+                ):
+                    self._sessions.pop(key, None)
 
     def infer(
         self,
@@ -144,7 +165,15 @@ class ModelRegistry:
         if not providers:
             raise RuntimeError(f"no requested execution provider is available for {spec.model_id}")
         options = ort.SessionOptions()
-        options.intra_op_num_threads = 1
+        import os as _os
+        intra_threads = 1
+        try:
+            intra_threads = int(_os.getenv("ORT_INTRA_OP_THREADS", "1"))
+        except ValueError:
+            intra_threads = 1
+        if intra_threads < 1:
+            intra_threads = 1
+        options.intra_op_num_threads = intra_threads
         factory = self._session_factory or ort.InferenceSession
         session = factory(str(spec.path), sess_options=options, providers=providers)
         if providers[0] == "DmlExecutionProvider" and self._session_factory is None:

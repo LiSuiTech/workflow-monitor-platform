@@ -23,7 +23,25 @@ func labelDetectConfiguredLabels(n domain.WorkflowNode) ([]string, map[string]do
 	if err != nil {
 		return nil, nil
 	}
-	return lp.Labels, lp.PerLabel
+	return lp.Labels, normalizePerLabelKeys(lp.PerLabel)
+}
+
+// normalizePerLabelKeys 生成以 trim 后标签为 key 的副本，避免 per_label key 带空格导致查找失败。
+func normalizePerLabelKeys(in map[string]domain.LabelThreshold) map[string]domain.LabelThreshold {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]domain.LabelThreshold, len(in))
+	for k, v := range in {
+		tk := strings.TrimSpace(k)
+		if tk == "" {
+			continue
+		}
+		if _, exists := out[tk]; !exists || k == tk {
+			out[tk] = v
+		}
+	}
+	return out
 }
 
 func buildRecognitionPolicy(graph domain.WorkflowGraph, activeLabels []string) recognitionPolicy {

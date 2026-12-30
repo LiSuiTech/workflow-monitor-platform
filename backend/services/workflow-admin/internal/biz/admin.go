@@ -397,14 +397,23 @@ func (uc *AdminUsecase) PublishWorkflow(ctx context.Context, id string) (*domain
 	if _, err := engine.CompileRuleEngine(*wf); err != nil {
 		return nil, fmt.Errorf("rulego compile: %w", err)
 	}
+	// 版本号取历史快照最大值与当前 wf.Version 的较大者 + 1：
+	// SwitchWorkflowVersion 回退 wf.Version 后发布也不能覆盖已有快照。
+	maxVer := wf.Version
+	if existing, err := uc.store.ListWorkflowVersions(ctx, wf.ID); err == nil {
+		for _, v := range existing {
+			if v.Version > maxVer {
+				maxVer = v.Version
+			}
+		}
+	}
 	wf.Status = domain.WorkflowPublished
-	wf.Version++
+	wf.Version = maxVer + 1
 	now := time.Now().UTC()
 	wf.PublishedAt = &now
-	if err := uc.store.SaveWorkflow(ctx, wf); err != nil {
-		return nil, err
-	}
-	// 保存不可变版本快照
+	// 保存不可变已发布版本快照；先写快照再更新主表，避免主表指向不存在的版本快照。
+	// 若快照写入失败，主表保持原状态不变；若主表写入失败，已发布快照已落库，
+	// 运行时按 GetLatestPublishedVersion 仍能读到该已发布快照。
 	ver := &domain.WorkflowVersion{
 		ID:          uuid.NewString(),
 		WorkflowID:  wf.ID,
@@ -415,6 +424,9 @@ func (uc *AdminUsecase) PublishWorkflow(ctx context.Context, id string) (*domain
 		PublishedAt: now,
 	}
 	if err := uc.store.SaveWorkflowVersion(ctx, ver); err != nil {
+		return nil, err
+	}
+	if err := uc.store.SaveWorkflow(ctx, wf); err != nil {
 		return nil, err
 	}
 	// Running tasks of this workflow should use the version just published.
@@ -480,6 +492,7 @@ func (uc *AdminUsecase) CreateWorkflowVersion(ctx context.Context, workflowID, n
 		verName = fmt.Sprintf("版本 v%d", nextVer)
 	}
 	now := time.Now().UTC()
+	// 草稿版本快照不写 PublishedAt（保持零值/NULL），GetLatestPublishedVersion 不会选中它。
 	ver := &domain.WorkflowVersion{
 		ID:          uuid.NewString(),
 		WorkflowID:  wf.ID,
@@ -487,8 +500,7 @@ func (uc *AdminUsecase) CreateWorkflowVersion(ctx context.Context, workflowID, n
 		Name:        verName,
 		Description: strings.TrimSpace(description),
 		Graph:       cloneGraph(targetGraph),
-		PublishedAt: now,
-		IsCurrent:   true,
+		IsCurrent:   true, // 与 ListWorkflowVersions 一致：表示当前工作副本对应的版本号
 	}
 	if err := uc.store.SaveWorkflowVersion(ctx, ver); err != nil {
 		return nil, err
@@ -555,6 +567,10 @@ func (uc *AdminUsecase) DeleteWorkflowVersion(ctx context.Context, workflowID, v
 	}
 	if ver.Version == wf.Version {
 		return fmt.Errorf("当前正在使用的版本不能删除")
+	}
+	// 保护最新已发布快照：即使 SwitchWorkflowVersion 回退了 wf.Version，也不能删掉运行实例引用的最新发布版本。
+	if latestPub, lerr := uc.store.GetLatestPublishedVersion(ctx, workflowID); lerr == nil && latestPub != nil && latestPub.ID == ver.ID {
+		return fmt.Errorf("当前已发布的最新版本不能删除")
 	}
 	versions, err := uc.store.ListWorkflowVersions(ctx, workflowID)
 	if err != nil {
@@ -649,7 +665,7 @@ func validateGraph(g domain.WorkflowGraph) error {
 		if e.Source == e.Target {
 			return fmt.Errorf("不能连接到自身")
 		}
-		key := e.Source + "->" + e.Target
+		key := e.Source + "->" + e.Target + "\x00" + strings.TrimSpace(e.SourceHandle)
 		if pairSeen[key] {
 			return fmt.Errorf("存在重复连线")
 		}

@@ -186,6 +186,7 @@ func (uc *RuntimeUsecase) CreateInstance(ctx context.Context, workflowID string,
 		inst.Status = domain.InstanceFailed
 		inst.UpdatedAt = time.Now().UTC()
 		_ = uc.store.SaveInstance(ctx, inst)
+		_ = uc.state.DeleteInstanceState(ctx, inst.ID)
 		uc.scheduler.Unregister(inst.ID)
 		return nil, err
 	}

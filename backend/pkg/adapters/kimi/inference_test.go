@@ -68,3 +68,49 @@ func TestGRPCInferencePreservesLowScoresForWorkflowThreshold(t *testing.T) {
 		t.Fatalf("warm model failed: warmed=%q err=%v", recorder.warmed, err)
 	}
 }
+
+type labelMappingServer struct {
+	inferencev1.UnimplementedInferenceServiceServer
+	gotLabels []string
+}
+
+func (s *labelMappingServer) Infer(_ context.Context, req *inferencev1.InferRequest) (*inferencev1.InferResponse, error) {
+	s.gotLabels = append([]string(nil), req.Labels...)
+	return &inferencev1.InferResponse{
+		RequestId: req.RequestId, ModelId: req.ModelId, ModelVersion: "1", FrameId: req.FrameId,
+		Detections: []*inferencev1.Detection{{Label: "helmet", Confidence: 0.88, Box: &inferencev1.BoundingBox{X1: 0.1, Y1: 0.2, X2: 0.4, Y2: 0.8}}},
+	}, nil
+}
+
+func TestGRPCInferenceAppliesModelLabelMappingBothWays(t *testing.T) {
+	listener := bufconn.Listen(1 << 20)
+	server := grpc.NewServer()
+	rec := &labelMappingServer{}
+	inferencev1.RegisterInferenceServiceServer(server, rec)
+	go server.Serve(listener)
+	defer server.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := grpc.DialContext(ctx, "bufnet", grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	adapter := &GRPCInferService{Client: inference.NewClient(conn)}
+	geometry := contracts.FrameGeometry{SourceWidth: 2, SourceHeight: 1, ContentWidth: 2, ContentHeight: 1, ScaleX: 1, ScaleY: 1, DisplayMode: "stretch"}
+	dets, err := adapter.Infer(ctx, ports.InferRequest{
+		WorkflowID: "wf", WorkflowVersion: 1, ModelID: "custom", StreamID: "s", FrameID: "1",
+		TimestampMs: time.Now().UnixMilli(), Width: 2, Height: 1, RGB: make([]byte, 6), Geometry: &geometry,
+		Labels:       []string{"安全帽", "自定义未映射"},
+		LabelMapping: map[string]string{"helmet": "安全帽"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.gotLabels) != 2 || rec.gotLabels[0] != "helmet" || rec.gotLabels[1] != "自定义未映射" {
+		t.Fatalf("request labels not translated to model labels: %v", rec.gotLabels)
+	}
+	if len(dets) != 1 || dets[0].Label != "安全帽" {
+		t.Fatalf("response label not mapped to platform label: %+v", dets)
+	}
+}

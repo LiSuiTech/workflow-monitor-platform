@@ -30,7 +30,8 @@ func (s *GRPCInferService) Infer(ctx context.Context, req ports.InferRequest) ([
 	if iou == 0 {
 		iou = 0.45
 	}
-	result, err := s.Client.Infer(ctx, frame, req.ModelID, req.RGB, inferencev1.PixelFormat_PIXEL_FORMAT_RGB24, req.Labels, 0, iou)
+	labels := labelsForModel(req.Labels, req.LabelMapping)
+	result, err := s.Client.Infer(ctx, frame, req.ModelID, req.RGB, inferencev1.PixelFormat_PIXEL_FORMAT_RGB24, labels, 0, iou)
 	if err != nil {
 		return nil, err
 	}
@@ -40,9 +41,37 @@ func (s *GRPCInferService) Infer(ctx context.Context, req ports.InferRequest) ([
 		if err != nil {
 			return nil, err
 		}
+		if zh, ok := req.LabelMapping[converted.Label]; ok && zh != "" {
+			converted.Label = zh
+		}
 		out = append(out, converted)
 	}
 	return out, nil
+}
+
+// labelsForModel 把节点配置的平台中文标签反解为模型原始类别名（例如 安全帽 -> helmet），
+// 找不到反解的标签保持原样。推理服务返回英文原标签后再由 LabelMapping 映射回平台标签。
+func labelsForModel(labels []string, mapping map[string]string) []string {
+	if len(labels) == 0 || len(mapping) == 0 {
+		return labels
+	}
+	rev := make(map[string]string, len(mapping))
+	for modelLabel, platformLabel := range mapping {
+		if modelLabel != "" && platformLabel != "" {
+			if _, exists := rev[platformLabel]; !exists {
+				rev[platformLabel] = modelLabel
+			}
+		}
+	}
+	out := make([]string, len(labels))
+	for i, l := range labels {
+		if m, ok := rev[l]; ok {
+			out[i] = m
+		} else {
+			out[i] = l
+		}
+	}
+	return out
 }
 
 func (s *GRPCInferService) WarmModel(ctx context.Context, modelID string) error {

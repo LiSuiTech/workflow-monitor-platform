@@ -3,6 +3,8 @@ package biz
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"workflow-monitor-platform/pkg/domain"
@@ -83,6 +85,9 @@ func (uc *RuntimeUsecase) ResumeRunningInstances(ctx context.Context) error {
 		uc.scheduler.Register(inst)
 		if err := uc.startWorkers(inst); err != nil {
 			uc.reportError(err)
+			inst.Status = domain.InstanceFailed
+			inst.UpdatedAt = time.Now().UTC()
+			_ = uc.persist(ctx, inst)
 		}
 	}
 	return nil
@@ -146,41 +151,50 @@ func (uc *RuntimeUsecase) adoptPublishedVersion(ctx context.Context, instanceID 
 	if latest.Status != domain.InstanceRunning {
 		return false, nil
 	}
-	roi := latest.ROIState
-	labels := append([]string(nil), latest.ActiveLabels...)
-	devices := append([]string(nil), latest.DeviceIDs...)
-	scope := latest.ScopeOpen
-	models := latest.ModelOverrides
-	algs := latest.AlgorithmOverrides
+	if !reloadWorkers {
+		latest.WorkflowID = wfID
+		latest.WorkflowVer = ver
+		latest.GraphSnapshot = cloneGraph(graph)
+		latest.UpdatedAt = time.Now().UTC()
+		if err := uc.persist(ctx, latest); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 
-	latest.WorkflowID = wfID
-	latest.WorkflowVer = ver
-	latest.GraphSnapshot = cloneGraph(graph)
-	latest.ROIState = roi
-	latest.ActiveLabels = labels
-	latest.DeviceIDs = devices
-	latest.ScopeOpen = scope
-	latest.ModelOverrides = models
-	latest.AlgorithmOverrides = algs
-	latest.UpdatedAt = time.Now().UTC()
-	if err := uc.persist(ctx, latest); err != nil {
+	// 先在带新 graph/version 的临时实例对象上启动 worker，成功后再持久化；
+	// 若写库前启动失败则不推进持久化的 WorkflowVer，WatchPublishedWorkflows 下轮仍会重试。
+	next := *latest
+	next.WorkflowID = wfID
+	next.WorkflowVer = ver
+	next.GraphSnapshot = cloneGraph(graph)
+	next.UpdatedAt = time.Now().UTC()
+
+	uc.stopWorkers(latest.ID)
+	// A concurrent stop must win: never restart workers of an instance that
+	// is no longer running.
+	current, err := uc.GetInstance(ctx, instanceID)
+	if err != nil {
 		return false, err
 	}
-	if reloadWorkers {
+	if current.Status != domain.InstanceRunning {
+		return false, nil
+	}
+	if err := uc.startWorkers(&next); err != nil {
+		// 回滚旧版本 worker；旧 worker 也起不来时将实例标记为 failed 而不是假 running。
+		if rbErr := uc.startWorkers(latest); rbErr != nil {
+			failed := *latest
+			failed.Status = domain.InstanceFailed
+			failed.UpdatedAt = time.Now().UTC()
+			_ = uc.persist(ctx, &failed)
+			return false, errors.Join(err, fmt.Errorf("rollback previous workers: %w", rbErr))
+		}
+		return false, err
+	}
+	if err := uc.persist(ctx, &next); err != nil {
 		uc.stopWorkers(latest.ID)
-		// A concurrent stop must win: never restart workers of an instance that
-		// is no longer running, and start from the freshest snapshot so ROI,
-		// labels or devices changed meanwhile are kept.
-		current, err := uc.GetInstance(ctx, instanceID)
-		if err != nil {
-			return true, err
-		}
-		if current.Status != domain.InstanceRunning {
-			return true, nil
-		}
-		if err := uc.startWorkers(current); err != nil {
-			return true, err
-		}
+		_ = uc.startWorkers(latest)
+		return false, err
 	}
 	return true, nil
 }

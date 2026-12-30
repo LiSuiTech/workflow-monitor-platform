@@ -156,6 +156,9 @@ func TestServerWorkerStartsAndStopsWithInstance(t *testing.T) {
 	if err := store.SaveWorkflowVersion(ctx, &domain.WorkflowVersion{ID: uuid.NewString(), WorkflowID: wf.ID, Version: 1, Graph: wf.Graph, PublishedAt: now}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SaveDevice(ctx, &domain.Device{ID: "server", Type: domain.DeviceServer, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	collector := &fakeServerCollector{}
 	if err := rt.SetAdapters(biz.RuntimeAdapters{ServerCollector: collector}); err != nil {
 		t.Fatal(err)

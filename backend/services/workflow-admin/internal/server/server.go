@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/go-kratos/kratos/v2/middleware/recovery"
 	khttp "github.com/go-kratos/kratos/v2/transport/http"
@@ -14,6 +15,7 @@ import (
 func NewHTTPServer(addr string, h *service.AdminHTTP) *khttp.Server {
 	srv := khttp.NewServer(
 		khttp.Address(addr),
+		khttp.Timeout(120*time.Second),
 		khttp.Middleware(recovery.Recovery()),
 		khttp.Filter(func(next http.Handler) http.Handler {
 			return httpserver.CORS(service.PreserveRequestContext(next))

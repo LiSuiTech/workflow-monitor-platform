@@ -93,7 +93,10 @@
         "CPUExecutionProvider"
       ],
       "strict_providers": false,
-      "max_concurrency": 2
+      "max_concurrency": 2,
+      "aliases": [
+        "4da6da87-f02e-4fd7-a127-191110ac12b7"
+      ]
     },
     {
       "model_id": "7c4e9f2a-8b31-4d56-9e0f-1a2b3c4d5e6f",

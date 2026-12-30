@@ -1,6 +1,7 @@
 package alarm
 
 import (
+	"strings"
 	"sync"
 
 	"workflow-monitor-platform/pkg/domain"
@@ -34,13 +35,34 @@ func FilterByThreshold(dets []domain.Detection, params domain.ThresholdParams, d
 
 func lookupThreshold(label string, params domain.ThresholdParams, defaults map[string]float64) (domain.LabelThreshold, bool) {
 	if params.PerLabel != nil {
-		if t, ok := params.PerLabel[label]; ok {
+		if t, ok := LookupPerLabel(params.PerLabel, label); ok {
 			return t, true
 		}
 	}
 	if defaults != nil {
 		if v, ok := defaults[label]; ok {
 			return domain.LabelThreshold{Threshold: v, ConsecutiveFrames: 1}, true
+		}
+		trimmed := strings.TrimSpace(label)
+		if v, ok := defaults[trimmed]; ok {
+			return domain.LabelThreshold{Threshold: v, ConsecutiveFrames: 1}, true
+		}
+	}
+	return domain.LabelThreshold{}, false
+}
+
+// LookupPerLabel 先精确匹配 label，再按 trim 后的标签匹配 key（兼容配置 key 带首尾空格）。
+func LookupPerLabel(m map[string]domain.LabelThreshold, label string) (domain.LabelThreshold, bool) {
+	if t, ok := m[label]; ok {
+		return t, true
+	}
+	trimmed := strings.TrimSpace(label)
+	if t, ok := m[trimmed]; ok {
+		return t, true
+	}
+	for k, t := range m {
+		if strings.TrimSpace(k) == trimmed {
+			return t, true
 		}
 	}
 	return domain.LabelThreshold{}, false
@@ -80,7 +102,7 @@ func (t *ConsecutiveTracker) Accept(dets []domain.Detection, params domain.Thres
 	for _, d := range dets {
 		need := 1
 		if params.PerLabel != nil {
-			if th, ok := params.PerLabel[d.Label]; ok && th.ConsecutiveFrames > 0 {
+			if th, ok := LookupPerLabel(params.PerLabel, d.Label); ok && th.ConsecutiveFrames > 0 {
 				need = th.ConsecutiveFrames
 			}
 		}

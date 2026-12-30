@@ -54,6 +54,7 @@ const menu: MenuItem[] = [
   { to: '/devices', label: '设备管理', icon: ['M3 7h12v10H3z', 'm15 10 6-3v10l-6-3', 'M6 17v3', 'M12 17v3'] },
   { to: '/algorithms', label: '算法管理', icon: ['M9 3v3', 'M15 3v3', 'M9 18v3', 'M15 18v3', 'M3 9h3', 'M3 15h3', 'M18 9h3', 'M18 15h3', 'M6 6h12v12H6z', 'M9.5 9.5h5v5h-5z'] },
   { to: '/models', label: '模型管理', icon: ['m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z', 'm4 7.5 8 4.5 8-4.5', 'M12 12v9'] },
+  { to: '/training', label: '模型微调', icon: ['M12 7a5 5 0 1 0 0 10 5 5 0 1 0 0-10', 'M12 2v3', 'M12 19v3', 'M2 12h3', 'M19 12h3'] },
   { to: '/push-targets', label: '推送管理', icon: ['m21 3-9.5 9.5', 'M21 3 14.5 21l-3-8.5L3 9.5 21 3Z'] },
   { to: '/settings', label: '系统配置', match: ['/settings', '/platform'], icon: ['M4 6h10', 'M18 6h2', 'M4 12h3', 'M11 12h9', 'M4 18h8', 'M16 18h4', 'M16 4v4', 'M9 10v4', 'M14 16v4'] },
 ]

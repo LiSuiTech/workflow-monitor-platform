@@ -83,6 +83,21 @@ type liveFrame struct {
 	profileJPEG   map[string]profileJPEG
 	notify        chan struct{}
 	encodeMu      sync.Mutex
+	encodeLocks   map[string]*sync.Mutex
+}
+
+func (f *liveFrame) lockEncodeKey(key string) *sync.Mutex {
+	f.encodeMu.Lock()
+	defer f.encodeMu.Unlock()
+	if f.encodeLocks == nil {
+		f.encodeLocks = map[string]*sync.Mutex{}
+	}
+	m := f.encodeLocks[key]
+	if m == nil {
+		m = &sync.Mutex{}
+		f.encodeLocks[key] = m
+	}
+	return m
 }
 
 type liveHub struct {
@@ -294,8 +309,6 @@ func (uc *RuntimeUsecase) encodeLiveItem(item *liveFrame, annotated bool) ([]byt
 }
 
 func (uc *RuntimeUsecase) encodeLiveItemProfile(item *liveFrame, annotated bool, profile string) ([]byte, uint64, error) {
-	item.encodeMu.Lock()
-	defer item.encodeMu.Unlock()
 	spec := media.ParseLivePreviewProfile(profile)
 	cacheKey := spec.Name
 	if annotated {
@@ -303,6 +316,11 @@ func (uc *RuntimeUsecase) encodeLiveItemProfile(item *liveFrame, annotated bool,
 	} else {
 		cacheKey = "raw:" + spec.Name
 	}
+	// 不同码率/原始与标注画面使用各自独立的编码锁并行出图；
+	// 同一 cacheKey 的多个观众共享同一把锁和缓存 JPEG，不重复编码。
+	keyMu := item.lockEncodeKey(cacheKey)
+	keyMu.Lock()
+	defer keyMu.Unlock()
 
 	uc.live.mu.Lock()
 	if len(item.rgb) == 0 {

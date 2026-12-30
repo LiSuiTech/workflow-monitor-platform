@@ -92,6 +92,8 @@ func setupIntegratedRuntime(t *testing.T) (*biz.RuntimeUsecase, *domain.Workflow
 			wf.Graph.Nodes[i].Params["model_id"] = models[0].ID
 		}
 	}
+	wf.Graph.Nodes = append(wf.Graph.Nodes, domain.WorkflowNode{ID: "stream1", Type: domain.NodeAnnotatedStream, Name: "标注流", Params: map[string]any{}})
+	wf.Graph.Edges = append(wf.Graph.Edges, domain.WorkflowEdge{ID: "e-stream", Source: "d1", Target: "stream1"})
 	if err := store.SaveWorkflow(ctx, wf); err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +219,8 @@ func TestStartInstanceRunsVideoWorkerAndStopCleansUp(t *testing.T) {
 			wf.Graph.Nodes[i].Params["model_id"] = models[0].ID
 		}
 	}
+	wf.Graph.Nodes = append(wf.Graph.Nodes, domain.WorkflowNode{ID: "stream1", Type: domain.NodeAnnotatedStream, Name: "标注流", Params: map[string]any{}})
+	wf.Graph.Edges = append(wf.Graph.Edges, domain.WorkflowEdge{ID: "e-stream", Source: "d1", Target: "stream1"})
 	if err := store.SaveWorkflow(ctx, wf); err != nil {
 		t.Fatal(err)
 	}

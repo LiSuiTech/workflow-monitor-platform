@@ -56,6 +56,7 @@ export const VIDEO_CATALOG: CatalogItem[] = [
       labels: ['人'],
       per_label: { 人: { threshold: 0.5, consecutive_frames: 2 } },
       preview: true,
+      tile_infer: false,
     }),
   },
   {
@@ -742,55 +743,67 @@ export function nodeParamSummary(node: { type: string; params?: Record<string, a
     case 'log_metric_in':
       if (isServerFlow) {
         const items = Array.isArray(p.items) ? p.items.length : 0
-        return items > 0 ? `已选 ${items} 项采集指标` : '无需配置'
+        return items > 0 ? `已选 ${items} 项采集指标` : '默认采集指标'
       }
-      return '无需配置'
+      if (p.stream_url) return `自定义流 · ${p.decode_fps || 12} FPS`
+      return `抽帧 ${p.decode_fps || 12} FPS`
     case 'label_detect':
       if (isServerFlow) {
         const cnt = Object.keys(p.per_label || {}).length
-        return cnt > 0 ? `已配置 ${cnt} 项指标阈值` : '共 3 个可配置参数'
+        return cnt > 0 ? `已配 ${cnt} 项指标阈值` : '未配置指标阈值'
       }
-      if (p.paradigm === 'vlm_detect') return '共 3 个可配置参数'
-      return '共 4 个可配置参数'
+      if (p.paradigm === 'vlm_detect') {
+        const pr = String(p.prompts || '').trim()
+        return pr ? `提示词：${pr.slice(0, 18)}${pr.length > 18 ? '…' : ''}` : '视觉大模型开放检测'
+      }
+      if (p.paradigm === 'image_classify') return '图像分类模式'
+      {
+        const labels = Array.isArray(p.labels) ? p.labels : []
+        if (!labels.length) return '未选择检测标签'
+        const head = labels.slice(0, 2).join('、')
+        return labels.length > 2 ? `${head} 等 ${labels.length} 类` : `${head}（${labels.length} 类）`
+      }
     case 'roi':
-      return p.box || (Array.isArray(p.polygon) && p.polygon.length >= 3) ? '已绘制检测区域' : '共 4 个可配置参数'
+      return (p.box || (Array.isArray(p.polygon) && p.polygon.length >= 3) ? '已绘区域' : '全画面范围') + (p.default_open === false ? ' · 默认关' : ' · 默认开')
     case 'monitor_scope': {
       const h = Array.isArray(p.hosts) ? p.hosts.length : 0
       const s = Array.isArray(p.services) ? p.services.length : 0
-      return h + s > 0 ? `已限定 ${h} 主机 / ${s} 服务` : '共 3 个可配置参数'
+      return h + s > 0 ? `已限定 ${h} 主机 / ${s} 服务` : (p.default_open === false ? '监控范围（默认关）' : '全部监控范围')
     }
     case 'roi_crop':
-      return p.box || (Array.isArray(p.polygon) && p.polygon.length >= 3) ? '已配置裁剪区域' : '共 4 个可配置参数'
+      return p.box || (Array.isArray(p.polygon) && p.polygon.length >= 3) ? '已配置裁剪区域' : '未绘裁剪框'
     case 'vlm_verify':
-      return '共 5 个可配置参数'
+      return p.model_id ? '已选复判模型' : '未选复判模型'
     case 'condition_filter':
-      return '共 4 个可配置参数'
+      return p.expression ? String(p.expression).slice(0, 24) : (p.field ? `${p.field} ${p.operator || ''}` : '未配过滤条件')
     case 'count_stat':
-      return '共 4 个可配置参数'
+      return `统计 ${p.mode || 'gte'} · 阈值 ${p.count ?? p.threshold ?? 1}`
     case 'python_post':
-      return p.script && String(p.script).includes('def main') ? 'main(inputs)：上一模块结果 → 下一模块' : '内置过滤（未配置 main 方法）'
+      return p.script && String(p.script).includes('def main') ? 'main(inputs) 自定义脚本' : '内置脚本处理'
     case 'sliding_window_agg': {
-      const win = p.window_type === 'time' ? `时间窗 ${p.window_sec || 300} 秒` : `样本窗 ${p.window_size || 10} 个`
-      return `${win} · 均值/最大/最小/最新/变化率/超标时长`
+      const win = p.window_type === 'time' ? `时间窗 ${p.window_sec || 300}s` : `样本窗 ${p.window_size || 10} 个`
+      return `${win} 聚合`
     }
     case 'vllm_judge': {
       const name = p.model_name || p.algorithm_name
-      return name ? `vLLM · 模型：${name}` : 'vLLM · 未选择模型库模型'
+      return name ? `vLLM · ${name}` : 'vLLM · 未选择模型'
     }
     case 'prompt_call': {
       const name = p.target_kind === 'algorithm' ? p.algorithm_name : p.model_name
-      return name ? `${p.target_kind === 'algorithm' ? '算法' : '模型'}：${name} · 提示词调用` : '未选择模型 / 算法'
+      return name ? `${p.target_kind === 'algorithm' ? '算法' : '模型'}：${name}` : '未选择模型 / 算法'
     }
     case 'multi_rule': {
       const n = Array.isArray(p.rules) ? p.rules.length : 0
-      return `${n} 条规则 · ${p.match_mode === 'all' ? '所有命中分别分流' : '只走最高优先级'}`
+      return `${n} 条规则 · ${p.match_mode === 'all' ? '多命中分流' : '首条命中'}`
     }
     case 'data_push':
-      return '共 11 个可配置参数'
+      if (p.push_target_id) return `推送目标已选 · 冷却 ${p.cooldown_sec ?? 5}s`
+      if (p.endpoint) return `自定义推送地址 · 冷却 ${p.cooldown_sec ?? 5}s`
+      return '未选择推送目标'
     case 'annotated_stream':
-      return '共 5 个可配置参数'
+      return p.draw_box === false ? '推流 · 不画检测框' : '推流 · 画检测框'
     default:
-      return '无需配置'
+      return ''
   }
 }
 

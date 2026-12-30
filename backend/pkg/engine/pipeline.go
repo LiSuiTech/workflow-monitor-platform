@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -181,7 +182,9 @@ func (p *FrameProcessor) ProcessFrame(in ProcessFrameInput) (domain.FrameResult,
 			return res, fmt.Errorf("threshold node %s params: %w", n.ID, err)
 		}
 		for k, v := range tp.PerLabel {
-			thParams.PerLabel[k] = v
+			if tk := strings.TrimSpace(k); tk != "" {
+				thParams.PerLabel[tk] = v
+			}
 		}
 	}
 	for _, n := range FindNodes(inst.GraphSnapshot, domain.NodeLabelDetect) {
@@ -190,8 +193,10 @@ func (p *FrameProcessor) ProcessFrame(in ProcessFrameInput) (domain.FrameResult,
 			continue
 		}
 		for k, v := range lp.PerLabel {
-			if _, exists := thParams.PerLabel[k]; !exists {
-				thParams.PerLabel[k] = v
+			if tk := strings.TrimSpace(k); tk != "" {
+				if _, exists := thParams.PerLabel[tk]; !exists {
+					thParams.PerLabel[tk] = v
+				}
 			}
 		}
 	}
@@ -293,6 +298,39 @@ func derefBox(b *domain.BBox) domain.BBox {
 // BuildInferPlan 为当前实例收集检测节点并按模型聚合。
 func (p *FrameProcessor) BuildInferPlan(inst *domain.WorkflowInstance, algorithms map[string]domain.Algorithm) []ports.InferRequest {
 	nodes := FindNodes(inst.GraphSnapshot, domain.NodeLabelDetect)
+	// 只推理从输入源沿连线可达的 label_detect 节点，孤立放置未连线的检测节点不参与推理。
+	inputs := append(append(FindNodes(inst.GraphSnapshot, domain.NodeInputSource), FindNodes(inst.GraphSnapshot, domain.NodeVideoIn)...), FindNodes(inst.GraphSnapshot, domain.NodeLogMetricIn)...)
+	if len(inputs) > 0 {
+		adj := map[string][]string{}
+		for _, e := range inst.GraphSnapshot.Edges {
+			adj[e.Source] = append(adj[e.Source], e.Target)
+		}
+		reachable := map[string]bool{}
+		queue := make([]string, 0, len(inputs))
+		for _, in := range inputs {
+			if !reachable[in.ID] {
+				reachable[in.ID] = true
+				queue = append(queue, in.ID)
+			}
+		}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, next := range adj[cur] {
+				if !reachable[next] {
+					reachable[next] = true
+					queue = append(queue, next)
+				}
+			}
+		}
+		kept := make([]domain.WorkflowNode, 0, len(nodes))
+		for _, n := range nodes {
+			if reachable[n.ID] {
+				kept = append(kept, n)
+			}
+		}
+		nodes = kept
+	}
 	refs := make([]ports.InferNodeRef, 0, len(nodes))
 	for _, n := range nodes {
 		lp, _ := NodeParamsOf[domain.LabelDetectParams](n)

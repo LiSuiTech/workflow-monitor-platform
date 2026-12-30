@@ -1,7 +1,10 @@
 FROM python:3.12-slim
 WORKDIR /app
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+RUN sed -i "s|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g" /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends libglib2.0-0 \
   && rm -rf /var/lib/apt/lists/* \
   && pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
       "grpcio>=1.62,<2" \
@@ -10,12 +13,17 @@ RUN apt-get update \
       "onnxruntime>=1.17,<2" \
       "Pillow>=10,<13" \
       "protobuf>=4.25,<7"
+
 COPY ml/yolo-inference/infer-service/src /app/infer-service/src
 COPY ml/yolo-inference/server.py /app/server.py
-COPY ml/yolo-inference/models /app/models
-COPY deploy/models.windows.json /app/models.json
+
 ENV MODEL_MANIFEST=/app/models.json \
     GRPC_ADDRESS=0.0.0.0:50051 \
-    PYTHONUNBUFFERED=1
+    YOLO_MIN_CONFIDENCE=0.2 \
+    MAX_LOADED_MODELS=6 \
+    GRPC_WORKERS=8
+
 EXPOSE 50051
+HEALTHCHECK --interval=15s --timeout=5s --retries=5 --start-period=20s \
+  CMD python -c "import socket; socket.create_connection(('127.0.0.1', 50051), timeout=3).close()" || exit 1
 CMD ["python", "/app/server.py"]

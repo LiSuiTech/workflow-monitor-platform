@@ -307,6 +307,7 @@ func (n *ThresholdNode) Init(_ types.Config, c types.Configuration) error {
 	if n.params.PerLabel == nil {
 		n.params.PerLabel = map[string]domain.LabelThreshold{}
 	}
+	n.params.PerLabel = normalizePerLabelKeys(n.params.PerLabel)
 	return nil
 }
 func (n *ThresholdNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
@@ -449,6 +450,7 @@ func (n *LabelDetectThresholdNode) Init(_ types.Config, c types.Configuration) e
 	if n.params.PerLabel == nil {
 		n.params.PerLabel = map[string]domain.LabelThreshold{}
 	}
+	n.params.PerLabel = normalizePerLabelKeys(n.params.PerLabel)
 	return nil
 }
 func (n *LabelDetectThresholdNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {

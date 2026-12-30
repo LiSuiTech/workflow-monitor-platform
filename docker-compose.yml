@@ -27,6 +27,7 @@ services:
       retries: 10
 
   workflow-admin:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: deploy/Dockerfile.admin
@@ -34,6 +35,11 @@ services:
       ADMIN_HTTP_ADDR: ":8081"
       ADMIN_DATA_DRIVER: postgres
       POSTGRES_DSN: postgres://workflow:workflow@postgres:5432/workflow?sslmode=disable
+      TRAINING_WORKER_URL: http://training-worker:50052
+      TRAINING_INFER_ENDPOINT: host.docker.internal:50051
+      WMP_TRAINING_STATE_DIR: /data/training-pipelines
+    volumes:
+      - "/Volumes/扩展盘/docker/workflow-monitor-platform/admin-data:/data"
     ports:
       - "8081:8081"
     depends_on:
@@ -41,6 +47,7 @@ services:
         condition: service_healthy
 
   workflow-runtime:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: deploy/Dockerfile.runtime
@@ -60,6 +67,7 @@ services:
         condition: service_healthy
 
   frontend:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: deploy/Dockerfile.frontend
@@ -68,6 +76,47 @@ services:
     depends_on:
       - workflow-admin
       - workflow-runtime
+
+  yolo-inference:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.yolo
+    restart: unless-stopped
+    environment:
+      MODEL_MANIFEST: /Volumes/扩展盘/docker/ml/yolo-inference/models.json
+      YOLO_MIN_CONFIDENCE: "0.2"
+      MAX_LOADED_MODELS: "6"
+      GRPC_WORKERS: "8"
+      ORT_INTRA_OP_THREADS: "4"
+    ports:
+      - "50051:50051"
+    volumes:
+      - "/Volumes/扩展盘/docker/ml/yolo-inference:/Volumes/扩展盘/docker/ml/yolo-inference:ro"
+      - "/Volumes/扩展盘/docker/ml/training-jobs:/Volumes/扩展盘/docker/ml/training-jobs:ro"
+
+  training-worker:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.training-worker
+    restart: unless-stopped
+    environment:
+      TRAINING_DATASETS_DIR: /Volumes/扩展盘/docker/datasets
+      TRAINING_JOBS_DIR: /Volumes/扩展盘/docker/ml/training-jobs
+      TRAINING_WEIGHTS_DIR: /Volumes/扩展盘/docker/ml/yolo-inference/models
+      INFERENCE_MODEL_MANIFEST: /Volumes/扩展盘/docker/ml/yolo-inference/models.json
+      TRAINING_PYTHON: /usr/local/bin/python
+      YOLO_CONFIG_DIR: /tmp/ultralytics
+      HOST_MPS_BRIDGE_URL: http://host.docker.internal:50053
+      OMP_NUM_THREADS: "8"
+      MKL_NUM_THREADS: "8"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "50052:50052"
+    volumes:
+      - "/Volumes/扩展盘/docker/ml/yolo-inference:/Volumes/扩展盘/docker/ml/yolo-inference"
+      - "/Volumes/扩展盘/docker/datasets:/Volumes/扩展盘/docker/datasets"
+      - "/Volumes/扩展盘/docker/ml/training-jobs:/Volumes/扩展盘/docker/ml/training-jobs"
 
 volumes:
   pgdata:

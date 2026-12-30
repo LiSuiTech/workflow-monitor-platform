@@ -140,7 +140,7 @@
         </div>
         <p class="full muted" style="margin:0">一条 workflow 可绑定多台<strong>同类型</strong>设备，形成一个组合。不同类型请使用不同的 workflow。勾选即加入，取消勾选即移除，点击「保存绑定」后生效。</p>
         <label class="full">当前流程设备类型
-          <select v-model="bindType">
+          <select v-model="bindType" :disabled="bindLoading || bindSaving">
             <option value="">未指定（显示全部设备）</option>
             <option value="camera">摄像头</option>
             <option value="drone">无人机</option>
@@ -156,14 +156,18 @@
             <input class="search-box" v-model="bindQuery" placeholder="按设备名称搜索" aria-label="按设备名称搜索" />
             <button v-if="bindQuery" type="button" class="search-clear" aria-label="清空设备搜索" @click="bindQuery = ''">×</button>
           </div>
-          <div v-if="bindLoading" class="muted">正在加载已绑定设备…</div>
-          <div v-else-if="!bindCandidates.length" class="muted">没有该类型的设备，请先到「设备管理」登记。</div>
-          <div v-else-if="!bindFiltered.length" class="muted">没有符合条件的结果。</div>
-          <label v-for="d in bindPaged" :key="d.id" class="bind-check" :class="{ on: bindSelected.includes(d.id) }">
-            <input type="checkbox" :value="d.id" v-model="bindSelected" />
-            <span>{{ d.name }}（{{ typeLabel(d.type) }}）</span>
-            <span v-if="boundIds.has(d.id)" class="bound-mark">已绑定</span>
-          </label>
+          <div class="bind-options-wrap" :class="{ loading: bindLoading }">
+            <div v-if="bindLoading" class="muted">正在加载已绑定设备…</div>
+            <div v-else-if="!bindCandidates.length" class="muted">没有该类型的设备，请先到「设备管理」登记。</div>
+            <div v-else-if="!bindFiltered.length" class="muted">没有符合条件的结果。</div>
+            <template v-else>
+              <label v-for="d in bindPaged" :key="d.id" class="bind-check" :class="{ on: bindSelected.includes(d.id) }">
+                <input type="checkbox" :value="d.id" v-model="bindSelected" :disabled="bindLoading || bindSaving" />
+                <span>{{ d.name }}（{{ typeLabel(d.type) }}）</span>
+                <span v-if="boundIds.has(d.id)" class="bound-mark">已绑定</span>
+              </label>
+            </template>
+          </div>
           <ListPager
             v-if="!bindLoading && bindFiltered.length"
             compact
@@ -417,9 +421,33 @@ async function openBind(w: any) {
 async function saveBindings() {
   bindError.value = ''
   if (!bindWorkflow.value) return
+  if (bindLoading.value || bindSaving.value) return
   const wfId = bindWorkflow.value.id
+  const selectedTypes = Array.from(new Set(
+    bindSelected.value
+      .map((id) => {
+        const d = devices.value.find((x: any) => x.id === id)
+        const b = bindings.value.find((x: any) => x.device_id === id)
+        return String(d?.type || b?.device_type || '')
+      })
+      .filter(Boolean),
+  ))
+  if (selectedTypes.length > 1) {
+    bindError.value = `一次只能绑定同类型设备，当前勾选了多种类型（${selectedTypes.map(typeLabel).join('、')}），请取消其他类型的设备后重试`
+    return
+  }
+  const newType = bindType.value || selectedTypes[0] || ''
+  if (newType && selectedTypes[0] && newType !== selectedTypes[0]) {
+    bindError.value = `勾选设备类型（${typeLabel(selectedTypes[0])}）与流程设备类型（${typeLabel(newType)}）不一致，请调整后再保存`
+    return
+  }
   bindSaving.value = true
   try {
+    if (newType !== (bindWorkflow.value.device_type || '')) {
+      const full = await api.getWorkflow(wfId)
+      await api.saveWorkflow({ ...full, device_type: newType || undefined })
+      bindWorkflow.value = { ...bindWorkflow.value, device_type: newType }
+    }
     const want = new Set(bindSelected.value)
     const current = await api.listWorkflowBindings(wfId)
     for (const b of current) {
@@ -428,11 +456,6 @@ async function saveBindings() {
     const have = new Set(current.map((b: any) => b.device_id))
     for (const id of bindSelected.value) {
       if (!have.has(id)) await api.createWorkflowBinding(wfId, { device_id: id, enabled: true })
-    }
-    const newType = bindType.value || ''
-    if (newType !== (bindWorkflow.value.device_type || '')) {
-      const full = await api.getWorkflow(wfId)
-      await api.saveWorkflow({ ...full, device_type: newType || undefined })
     }
     bindings.value = await api.listWorkflowBindings(wfId)
     bindSelected.value = bindings.value.map((b: any) => b.device_id)
@@ -538,7 +561,9 @@ onMounted(load)
 .bound-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .bound-chip { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; border-radius: 999px; padding: 3px 12px; font-size: 13px; }
 .bound-chip em { font-style: normal; color: #64748b; }
-.bind-check { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 6px; font-weight: normal; cursor: pointer; text-align: left; }
+.bind-options-wrap { min-height: 200px; display: flex; flex-direction: column; }
+.bind-options-wrap.loading { justify-content: flex-start; padding-top: 8px; }
+.bind-check { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 6px; font-weight: normal; cursor: pointer; text-align: left; flex-shrink: 0; }
 .bind-check.on { background: #eff6ff; border-color: #93c5fd; }
 .bind-check input { width: auto; min-width: auto; }
 .bound-mark { margin-left: auto; font-size: 12px; color: #1d4ed8; font-weight: 500; }

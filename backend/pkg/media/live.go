@@ -224,12 +224,19 @@ func fillRect(img *image.RGBA, rect image.Rectangle, c color.RGBA) {
 
 func blendRect(img *image.RGBA, rect image.Rectangle, c color.RGBA, alpha float64) {
 	rect = rect.Intersect(img.Bounds())
+	if rect.Empty() {
+		return
+	}
+	wa := int(alpha*256 + 0.5)
+	wb := 256 - wa
+	cr, cg, cb := int(c.R)*wa, int(c.G)*wa, int(c.B)*wa
 	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		o := img.PixOffset(rect.Min.X, y)
 		for x := rect.Min.X; x < rect.Max.X; x++ {
-			o := img.PixOffset(x, y)
-			img.Pix[o] = uint8(float64(img.Pix[o])*(1-alpha) + float64(c.R)*alpha)
-			img.Pix[o+1] = uint8(float64(img.Pix[o+1])*(1-alpha) + float64(c.G)*alpha)
-			img.Pix[o+2] = uint8(float64(img.Pix[o+2])*(1-alpha) + float64(c.B)*alpha)
+			img.Pix[o] = uint8((int(img.Pix[o])*wb + cr) >> 8)
+			img.Pix[o+1] = uint8((int(img.Pix[o+1])*wb + cg) >> 8)
+			img.Pix[o+2] = uint8((int(img.Pix[o+2])*wb + cb) >> 8)
+			o += 4
 		}
 	}
 }
@@ -239,12 +246,12 @@ func drawText(img *image.RGBA, x, y int, text string, c color.Color) {
 }
 
 func drawTextSize(img *image.RGBA, x, y int, text string, c color.Color, size float64) {
-	face, err := loadFace(size)
-	if err != nil || face == nil {
-		return
-	}
 	fontMu.Lock()
 	defer fontMu.Unlock()
+	face := cachedFaceLocked(size)
+	if face == nil {
+		return
+	}
 	d := &font.Drawer{Dst: img, Src: image.NewUniform(c), Face: face, Dot: fixed.P(x, y)}
 	d.DrawString(text)
 }
@@ -253,14 +260,40 @@ func textWidth(text string) int {
 	return textWidthSize(text, 18)
 }
 
+var textWidthCache sync.Map
+
 func textWidthSize(text string, size float64) int {
-	face, err := loadFace(size)
-	if err != nil || face == nil {
-		return len([]rune(text)) * 10
+	key := fmt.Sprintf("%.2f|%s", size, text)
+	if v, ok := textWidthCache.Load(key); ok {
+		return v.(int)
 	}
 	fontMu.Lock()
-	defer fontMu.Unlock()
-	return font.MeasureString(face, text).Ceil()
+	face := cachedFaceLocked(size)
+	tw := len([]rune(text)) * 10
+	if face != nil {
+		tw = font.MeasureString(face, text).Ceil()
+	}
+	fontMu.Unlock()
+	textWidthCache.Store(key, tw)
+	return tw
+}
+
+func cachedFaceLocked(size float64) font.Face {
+	if f, ok := faceCache[size]; ok {
+		return f
+	}
+	if parsedFont == nil && fontErr == nil {
+		parsedFont, fontErr = opentype.Parse(cjkFontBytes)
+	}
+	if fontErr != nil || parsedFont == nil {
+		return nil
+	}
+	f, err := opentype.NewFace(parsedFont, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		return nil
+	}
+	faceCache[size] = f
+	return f
 }
 
 // LiveOverlay describes boxes drawn on the browser live view.

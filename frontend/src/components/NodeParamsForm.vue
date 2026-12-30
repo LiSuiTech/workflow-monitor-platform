@@ -187,7 +187,7 @@
       <label>告警冷却(秒) <input type="number" v-model.number="local.cooldown_sec" min="0" /></label>
       <p class="muted">同一目标在冷却时间内不重复告警；目标离开再回来或冷却到期后可再次告警。关框再开框算新的告警机会。</p>
       <label>附带字段（逗号分隔）
-        <input v-model="extraFieldsText" style="min-width:260px" />
+        <input v-model="extraFieldsDraft" style="min-width:260px" @change="commitExtraFieldsDraft" />
       </label>
     </template>
 
@@ -220,7 +220,7 @@
       <label>回看时间（秒） <input type="number" min="10" v-model.number="local.log_lookback_sec" placeholder="默认 300" /></label>
       <label>最多返回条数 <input type="number" min="1" v-model.number="local.log_max_lines" placeholder="默认 500" /></label>
       <label>采集间隔 ms <input type="number" min="500" v-model.number="local.collect_interval_ms" /></label>
-      <label>关键词（逗号分隔） <input v-model="logKeywordsText" placeholder="例如 timeout, OOM, panic" style="min-width:220px" /></label>
+      <label>关键词（逗号分隔） <input v-model="logKeywordsDraft" placeholder="例如 timeout, OOM, panic" style="min-width:220px" @change="commitLogKeywordsDraft" /></label>
       <label>正则表达式 <input v-model="local.log_regex" placeholder="例如 error|failed" style="min-width:220px" /></label>
       <div class="full">
         <strong>日志级别</strong>
@@ -330,7 +330,7 @@
           </select>
         </label>
         <label>检测标签（逗号分隔；任务只能识别这里配置的标签）
-          <input v-model="labelsText" placeholder="人, 车, 火焰" />
+          <input v-model="labelsDraft" placeholder="人, 车, 火焰" @change="commitLabelsDraft" />
         </label>
       </template>
 
@@ -378,6 +378,10 @@
               <option v-for="a in enabledAlgorithms" :key="a.id" :value="a.id">{{ a.name }}（{{ a.code }}）</option>
             </select>
           </label>
+          <label>网格切片增强（无人机小目标）
+            <input type="checkbox" :checked="!!local.tile_infer" @change="local.tile_infer = ($event.target as HTMLInputElement).checked" style="width:auto;min-width:0" />
+          </label>
+          <p class="muted">默认整图直跑帧率更高。开启后按 3×3 网格切片分别推理再合并，可找回极小目标但识别帧率会下降。环境变量 AERIAL_TILES=on/off 可全局覆盖。</p>
           <label>模型覆盖（可选）
             <select v-model="modelOverride">
               <option value="">使用算法绑定的模型{{ boundModelLabel }}</option>
@@ -633,7 +637,7 @@
     <template v-else-if="type === 'vllm_judge' || type === 'prompt_call'">
       <div class="scope-note">
         <p v-if="type === 'vllm_judge'"><strong>vLLM 模型研判</strong>：从模型库选择模型，按该模型的接入方式调用 vLLM 的 OpenAI 兼容 <code>/v1/chat/completions</code>：本地部署的模型走本地服务，API 请求的模型走配置的 API。输入包含滑动窗口聚合结果，输出 severity、need_alert、root_cause、confidence 等给多规则判断使用。</p>
-        <p v-else><strong>模型提示词调用</strong>：选择模型库中的模型或算法，编写提示词后真实调用。本地部署的模型走本地服务，API 请求的模型走配置的 API。提示词可用 <code>{{字段名}}</code> 引用上游字段，例如 <code>{{memory_avg}}</code>、<code>{{window_aggregates}}</code>。</p>
+        <p v-else><strong>模型提示词调用</strong>：选择模型库中的模型或算法，编写提示词后真实调用。本地部署的模型走本地服务，API 请求的模型走配置的 API。提示词可用 <code v-pre>{{字段名}}</code> 引用上游字段，例如 <code v-pre>{{memory_avg}}</code>、<code v-pre>{{window_aggregates}}</code>。</p>
         <p>模型未接入、未部署或调用失败时，运行结果会标记为未接入或调用失败，不会当作模型判断成功。</p>
       </div>
       <label>调用对象
@@ -698,7 +702,7 @@
           <button class="btn secondary" type="button" @click="rule.conditions.splice(ci, 1)">删除</button>
         </div>
         <button class="btn secondary" type="button" @click="rule.conditions.push({ field: 'memory_avg', operator: '>=', value: 85 })">+ 添加条件</button>
-        <p class="muted">出口：rule_{{ rule.id }}</p>
+        <p class="muted">出口：rule_{{ sanitizeRuleKey(String(rule.id || 'r' + (idx + 1))) }}</p>
       </div>
       <button class="btn secondary" type="button" @click="addMultiRule">+ 添加规则</button>
     </template>
@@ -722,7 +726,7 @@
         </div>
         <p class="muted">已选主机：{{ scopeHosts.length ? scopeHosts.join('，') : '未选择，留空表示全部主机' }}</p>
         <label>手动补充主机（逗号分隔，填写 prometheus_instance）
-          <input v-model="hostsText" style="min-width:220px" placeholder="留空表示全部主机" />
+          <input v-model="hostsDraft" style="min-width:220px" placeholder="留空表示全部主机" @change="commitHostsDraft" />
         </label>
       </div>
 
@@ -737,7 +741,7 @@
         </div>
         <p class="muted">已选服务：{{ scopeServices.length ? scopeServices.join('，') : '未选择，留空表示全部服务' }}</p>
         <label>手动补充服务（逗号分隔，填写 prometheus_job）
-          <input v-model="servicesText" style="min-width:220px" placeholder="留空表示全部服务" />
+          <input v-model="servicesDraft" style="min-width:220px" placeholder="留空表示全部服务" @change="commitServicesDraft" />
         </label>
       </div>
 
@@ -1079,10 +1083,6 @@ const inputKind = computed(() => {
   return isServerFlow.value ? 'prometheus' : 'video_stream'
 })
 const isServerOutput = computed(() => local.output_scene === 'server' || isServerFlow.value)
-const logKeywordsText = computed({
-  get: () => Array.isArray(local.log_keywords) ? local.log_keywords.join(', ') : String(local.log_keywords || ''),
-  set: (v: string) => { local.log_keywords = v.split(/[,，]/).map(x => x.trim()).filter(Boolean) },
-})
 
 function splitList(v: string): string[] {
   return v.split(/[,，]/).map(x => x.trim()).filter(Boolean)
@@ -1197,6 +1197,51 @@ const selectedAccessModel = computed(() => {
 const emit = defineEmits<{ 'update:modelValue': [Record<string, any>]; apply: []; commit: [] }>()
 
 const local = reactive<Record<string, any>>({})
+
+const extraFieldsDraft = ref('')
+const labelsDraft = ref('')
+const hostsDraft = ref('')
+const servicesDraft = ref('')
+const logKeywordsDraft = ref('')
+
+function joinListText(v: any): string {
+  return Array.isArray(v) ? v.join(',') : (v ? String(v) : '')
+}
+function syncTextDraftsFromLocal() {
+  extraFieldsDraft.value = joinListText(local.extra_fields)
+  labelsDraft.value = joinListText(local.labels)
+  hostsDraft.value = joinListText(local.hosts)
+  servicesDraft.value = joinListText(local.services)
+  logKeywordsDraft.value = joinListText(local.log_keywords)
+}
+function commitExtraFieldsDraft() {
+  local.extra_fields = splitList(extraFieldsDraft.value)
+}
+function commitLabelsDraft() {
+  local.labels = splitList(labelsDraft.value)
+}
+function commitHostsDraft() {
+  local.hosts = splitList(hostsDraft.value)
+}
+function commitServicesDraft() {
+  local.services = splitList(servicesDraft.value)
+}
+function commitLogKeywordsDraft() {
+  local.log_keywords = splitList(logKeywordsDraft.value)
+}
+function commitTextDrafts() {
+  if (props.type === 'data_push' && !isServerOutput.value) commitExtraFieldsDraft()
+  if (props.type === 'label_detect' && !isServerFlow.value && local.paradigm !== 'vlm_detect') commitLabelsDraft()
+  if (props.type === 'monitor_scope') {
+    commitHostsDraft()
+    commitServicesDraft()
+  }
+  if (props.type === 'input_source' && inputKind.value === 'log_collect') commitLogKeywordsDraft()
+}
+function sanitizeRuleKey(s: string): string {
+  return [...s].map((ch) => (ch.codePointAt(0)! > 127 || /[A-Za-z0-9_]/.test(ch) ? ch : '_')).join('')
+}
+
 const advancedOpen = ref(false)
 watch(() => props.type, () => { advancedOpen.value = false })
 function csvOf(arr: any): string {
@@ -1565,11 +1610,16 @@ onMounted(async () => {
 function syncFromProps() {
   Object.keys(local).forEach(k => delete local[k])
   Object.assign(local, JSON.parse(JSON.stringify(props.modelValue || {})))
-  if (!Array.isArray(local.collect_items) || !local.collect_items.length) {
-    if (Array.isArray(local.items) && local.items.length) local.collect_items = [...local.items]
-    else if (typeof local.items === 'string' && local.items.trim()) local.collect_items = local.items.split(/[,，]/).map((s: string) => s.trim()).filter(Boolean)
-    else local.collect_items = local.collect_items || []
+  if (props.type === 'input_source') {
+    if (local.collect_items === undefined || local.collect_items === null) {
+      if (Array.isArray(local.items) && local.items.length) local.collect_items = [...local.items]
+      else if (typeof local.items === 'string' && local.items.trim()) local.collect_items = local.items.split(/[,，]/).map((s: string) => s.trim()).filter(Boolean)
+      else local.collect_items = []
+    }
+  } else {
+    delete local.collect_items
   }
+  syncTextDraftsFromLocal()
 
   if (props.type === 'data_push') {
     if (local.cooldown_sec === undefined || local.cooldown_sec === null || local.cooldown_sec === '') {
@@ -1618,27 +1668,6 @@ watch(() => [props.type, props.modelValue], syncFromProps, { immediate: true, de
 watch(() => props.type, loadPushTargets, { immediate: true })
 onMounted(loadPushTargets)
 
-const extraFieldsText = computed({
-  get: () => (local.extra_fields || []).join(','),
-  set: (v: string) => { local.extra_fields = v.split(/[,，]/).map(s => s.trim()).filter(Boolean) },
-})
-const labelsText = computed({
-  get: () => (local.labels || []).join(','),
-  set: (v: string) => { local.labels = v.split(/[,，]/).map(s => s.trim()).filter(Boolean) },
-})
-const itemsText = computed({
-  get: () => (local.items || []).join(','),
-  set: (v: string) => { local.items = v.split(/[,，]/).map(s => s.trim()).filter(Boolean) },
-})
-const hostsText = computed({
-  get: () => (local.hosts || []).join(','),
-  set: (v: string) => { local.hosts = v.split(/[,，]/).map(s => s.trim()).filter(Boolean) },
-})
-const servicesText = computed({
-  get: () => (local.services || []).join(','),
-  set: (v: string) => { local.services = v.split(/[,，]/).map(s => s.trim()).filter(Boolean) },
-})
-
 function onAlgorithmChange(id: string) {
   local.algorithm_id = id
   if (!id) return
@@ -1647,6 +1676,7 @@ function onAlgorithmChange(id: string) {
   local.model_id = a.model_id || local.model_id || ''
   const labels: string[] = Array.isArray(a.labels) && a.labels.length ? a.labels : ['人']
   local.labels = [...labels]
+  labelsDraft.value = labels.join(',')
   // 切换算法只带出标签，不把算法默认阈值写进节点；阈值由用户在本节点勾选启用。
   const previous = new Map(thresholdRows.value.filter(r => r.enabled).map(r => [r.label, r]))
   thresholdRows.value = labels.map(label => {
@@ -1656,6 +1686,7 @@ function onAlgorithmChange(id: string) {
 }
 
 function buildValue(): Record<string, any> {
+  commitTextDrafts()
   if (props.type === 'label_detect' && isServerFlow.value) {
     const per_label: Record<string, any> = {}
     const labels: string[] = []
@@ -1670,9 +1701,10 @@ function buildValue(): Record<string, any> {
         direction: row.direction === 'below' ? 'below' : 'above',
       }
     }
-    const out: Record<string, any> = { ...(metricBase.value || {}), detect_kind: 'server_metric', labels, per_label }
+    const out: Record<string, any> = { ...(metricBase.value || {}), ...JSON.parse(JSON.stringify(local)), detect_kind: 'server_metric', labels, per_label }
     delete out.algorithm_id
     delete out.model_id
+    delete out.collect_items
     return out
   }
   if (props.type === 'label_detect') {
@@ -1681,14 +1713,29 @@ function buildValue(): Record<string, any> {
       if (!row.label || !row.enabled) continue
       per_label[row.label] = { threshold: row.threshold, consecutive_frames: row.consecutive_frames }
     }
-    return {
-      algorithm_id: local.algorithm_id || '',
-      model_id: local.model_id || '',
-      labels: local.labels || [],
-      per_label,
+    const labels: string[] = Array.isArray(local.labels) ? local.labels.map((x: any) => String(x)).filter(Boolean) : []
+    for (const k of Object.keys(per_label)) {
+      if (!labels.includes(k)) labels.push(k)
     }
+    const out: Record<string, any> = JSON.parse(JSON.stringify(local))
+    out.algorithm_id = local.algorithm_id || ''
+    out.model_id = local.model_id || ''
+    out.labels = labels
+    out.per_label = per_label
+    out.tile_infer = !!local.tile_infer
+    delete out.collect_items
+    return out
   }
-  return JSON.parse(JSON.stringify(local))
+  const out: Record<string, any> = JSON.parse(JSON.stringify(local))
+  if (props.type === 'input_source') {
+    if (Array.isArray(local.collect_items)) {
+      out.items = [...local.collect_items]
+      delete out.collect_items
+    }
+  } else {
+    delete out.collect_items
+  }
+  return out
 }
 
 
@@ -1773,6 +1820,8 @@ function toggleScopeValue(field: 'hosts' | 'services', value: string, on: boolea
   const cur = (Array.isArray(local[field]) ? local[field] : []).map((x: any) => String(x))
   const next = on ? (cur.includes(value) ? cur : [...cur, value]) : cur.filter((x: string) => x !== value)
   local[field] = next
+  if (field === 'hosts') hostsDraft.value = next.join(',')
+  else servicesDraft.value = next.join(',')
 }
 async function loadScopeDevices() {
   if (props.type !== 'monitor_scope') return
@@ -1855,11 +1904,13 @@ function emitApply() {
   emit('update:modelValue', buildValue())
   emit('apply')
 }
+defineExpose({ apply: () => emitApply() })
 
 function onRawChange(text: string) {
   try {
     Object.keys(local).forEach(k => delete local[k])
     Object.assign(local, JSON.parse(text))
+    syncTextDraftsFromLocal()
   } catch { /* ignore */ }
 }
 </script>

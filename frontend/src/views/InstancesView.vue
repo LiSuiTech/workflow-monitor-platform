@@ -36,7 +36,12 @@
         </template>
         <template v-else>暂无任务。点击右上角「新建任务」，选择已发布流程和绑定设备后保存或启动。</template>
       </div>
-      <table v-else class="task-table">
+      <div v-else class="table-scroll">
+      <table class="task-table">
+        <colgroup>
+          <col style="width:180px" /><col style="width:92px" /><col style="width:180px" /><col style="width:170px" />
+          <col style="width:190px" /><col style="width:210px" /><col style="width:96px" /><col style="width:360px" />
+        </colgroup>
         <thead>
           <tr><th>名称</th><th>状态</th><th>流程版本</th><th>使用算法</th><th>绑定设备</th><th>标签</th><th>告警开关</th><th>操作</th></tr>
         </thead>
@@ -54,12 +59,18 @@
               </template>
               <span v-else class="muted">-</span>
             </td>
-            <td>{{ (inst.active_labels || []).join(',') || '-' }}</td>
+            <td>
+              <div v-if="(inst.active_labels || []).length" class="label-tags" :title="(inst.active_labels || []).join('、')">
+                <span v-for="lb in (inst.active_labels || []).slice(0, 3)" :key="lb" class="label-tag">{{ lb }}</span>
+                <span v-if="(inst.active_labels || []).length > 3" class="label-more">+{{ (inst.active_labels || []).length - 3 }}</span>
+              </div>
+              <span v-else class="muted">流程默认</span>
+            </td>
             <td>
               <template v-if="isVideoTask(inst)">ROI {{ inst.roi_state?.open ? '开' : '关' }}</template>
               <template v-else>范围 {{ inst.scope_open ? '开' : '关' }}</template>
             </td>
-            <td class="row actions">
+            <td class="actions-cell"><div class="ops-flex">
               <button class="btn secondary" @click="select(inst)">详情</button>
               <template v-if="inst.status==='running'">
                 <button class="btn ghost" @click="openLabels(inst)">标签</button>
@@ -73,10 +84,11 @@
                 <button class="btn ghost" @click="openEdit(inst)">编辑</button>
                 <button class="btn danger" @click="removeTask(inst)">删除</button>
               </template>
-            </td>
+            </div></td>
           </tr>
         </tbody>
       </table>
+      </div>
       <ListPager
         v-model:page="page"
         v-model:page-size="pageSize"
@@ -153,8 +165,8 @@
           <div class="label-chips-title">绑定设备（可多选{{ pickedWorkflow?.device_type ? '，已按' + typeLabel(pickedWorkflow.device_type) + '过滤' : '' }}）</div>
           <div v-if="!candidateDevices.length" class="muted">没有符合该流程设备类型的设备，请先到「设备管理」登记。</div>
           <label v-for="d in candidateDevices" :key="d.id" class="device-check">
-            <input type="checkbox" :value="d.id" v-model="taskForm.device_ids" />
-            <span>{{ d.name }}（{{ typeLabel(d.type) }}）</span>
+            <input type="checkbox" :value="d.id" v-model="taskForm.device_ids" :disabled="d.enabled === false" />
+            <span>{{ d.name }}（{{ typeLabel(d.type) }}）{{ d.enabled === false ? '（已停用）' : '' }}</span>
           </label>
           <p class="muted label-hint">不勾选时，启动将使用该流程在「绑定设备」中启用的设备组合。</p>
         </div>
@@ -300,7 +312,7 @@ const pickedBindings = computed(() => (taskForm.workflow_id ? (bindingsByWf.valu
 const candidateDevices = computed(() => {
   const t = pickedWorkflow.value?.device_type
   const chosen = new Set(taskForm.device_ids)
-  return devices.value.filter(d => !t || d.type === t || chosen.has(d.id))
+  return devices.value.filter(d => (!t || d.type === t || chosen.has(d.id)) && (d.enabled !== false || chosen.has(d.id)))
 })
 
 function shortId(id?: string) { return id ? id.slice(0, 8) : '-' }
@@ -635,4 +647,15 @@ tr.active { background: #eff6ff; }
 .detail-grid dt { color: #64748b; }
 .detail-grid dd { margin: 0; }
 .tag.bad { background: #fee2e2; color: #b91c1c; }
+
+.table-scroll { width: 100%; overflow-x: auto; }
+.task-table { width: 100%; min-width: 1478px; table-layout: fixed; }
+.task-table th, .task-table td { white-space: normal; word-break: break-word; vertical-align: middle; }
+.task-table td:first-child { font-weight: 600; color: #0f172a; }
+.actions-cell { vertical-align: middle; }
+.ops-flex { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ops-flex .btn { padding: 5px 10px !important; font-size: 12px !important; min-width: 0 !important; width: auto !important; line-height: 1.4; }
+.label-tags { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.label-tag { background: #eff6ff; color: #1d4ed8; border-radius: 5px; padding: 2px 6px; font-size: 12px; line-height: 1.3; }
+.label-more { font-size: 12px; color: #64748b; font-weight: 600; cursor: default; }
 </style>

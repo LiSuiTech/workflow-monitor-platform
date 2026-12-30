@@ -19,12 +19,14 @@ import (
 // 采用独立写 goroutine + 独立读 goroutine：ffmpeg 编码器可能预读/缓冲若干帧才输出，
 // 若同步「写一帧读一帧」容易形成管道互等死锁；异步管道始终持续消费，永不死锁。
 type mjpegCodec struct {
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	cmd     *exec.Cmd
-	jobs    chan []byte
-	results chan []byte
-	errs    chan error
+	mu       sync.Mutex
+	opMu     sync.Mutex
+	closed   bool
+	cancel   context.CancelFunc
+	cmd      *exec.Cmd
+	jobs     chan []byte
+	results  chan []byte
+	errs     chan error
 }
 
 type mjpegPoolType struct {
@@ -203,12 +205,17 @@ func (c *mjpegCodec) submit(rgba []byte) {
 }
 
 func (c *mjpegCodec) close() {
-	c.cancel()
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
 	if c.jobs != nil {
 		close(c.jobs)
 	}
 	c.mu.Unlock()
+	c.cancel()
 }
 
 func writeAll(w io.Writer, data []byte) error {
@@ -226,6 +233,21 @@ func writeAll(w io.Writer, data []byte) error {
 }
 
 func (c *mjpegCodec) encodeTimeout(rgba []byte, timeout time.Duration) ([]byte, error) {
+	// Codec instances are shared by resolution/quality across instances and raw/annotated
+	// streams. Serialize one submit+receive round per caller and drop stale results left
+	// over from earlier timeouts, otherwise callers receive other streams' JPEGs or lag by
+	// several frames behind the live edge.
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+	for {
+		select {
+		case <-c.results:
+		default:
+			goto drained
+		}
+	}
+
+drained:
 	c.submit(rgba)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()

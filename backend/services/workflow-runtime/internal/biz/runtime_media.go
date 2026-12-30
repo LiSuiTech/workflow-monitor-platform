@@ -70,6 +70,19 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 	uc.mergers[inst.ID] = merge.NewMerger(750*time.Millisecond, 256)
 	uc.workerMu.Unlock()
 
+	// 任何中途失败都要停掉已启动的 goroutine，并从 uc.workers 移除本次占位（不碰并发替换进去的新 worker）。
+	failStart := func(err error) error {
+		cancel()
+		worker.wg.Wait()
+		uc.workerMu.Lock()
+		if uc.workers[inst.ID] == worker {
+			delete(uc.workers, inst.ID)
+			delete(uc.mergers, inst.ID)
+		}
+		uc.workerMu.Unlock()
+		return err
+	}
+
 	started := 0
 	if uc.adapters.Decoder != nil && uc.adapters.Inference != nil {
 		videoNodes := append(engine.FindNodes(inst.GraphSnapshot, domain.NodeVideoIn), engine.FindNodes(inst.GraphSnapshot, domain.NodeInputSource)...)
@@ -81,8 +94,7 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 			if node.Type == domain.NodeVideoIn {
 				params, err := engine.NodeParamsOf[domain.VideoInParams](node)
 				if err != nil {
-					cancel()
-					return fmt.Errorf("video node %s params: %w", node.ID, err)
+					return failStart(fmt.Errorf("video node %s params: %w", node.ID, err))
 				}
 				decodeFPS = params.DecodeFPS
 				streamURL = params.StreamURL
@@ -96,8 +108,7 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 			}
 			deviceIDs, err := uc.resolveInputDevices(ctx, inst, node, paramDeviceID, nil)
 			if err != nil {
-				cancel()
-				return err
+				return failStart(err)
 			}
 			inferFPS := decodeFPS
 			if inferFPS <= 0 {
@@ -109,8 +120,7 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 			for _, deviceID := range deviceIDs {
 				device, getErr := uc.store.GetDevice(ctx, deviceID)
 				if getErr != nil {
-					cancel()
-					return fmt.Errorf("device %s: %w", deviceID, getErr)
+					return failStart(fmt.Errorf("device %s: %w", deviceID, getErr))
 				}
 				if device.Type == domain.DeviceServer {
 					continue // 服务器由 server workers 处理
@@ -129,20 +139,17 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 					}
 				}
 				if len(urls) == 0 {
-					cancel()
-					return fmt.Errorf("input node %s device %s missing stream URL", node.ID, deviceID)
+					return failStart(fmt.Errorf("input node %s device %s missing stream URL", node.ID, deviceID))
 				}
 				url := urls[0]
 				handle, err := uc.adapters.Decoder.EnsureStream(ctx, deviceID, url, previewFPS)
 				if err != nil {
-					cancel()
-					return fmt.Errorf("ensure stream for %s: %w", deviceID, err)
+					return failStart(fmt.Errorf("ensure stream for %s: %w", deviceID, err))
 				}
 				frames, err := uc.adapters.Decoder.SubscribeFrames(ctx, handle)
 				if err != nil {
 					_ = uc.adapters.Decoder.CloseStream(context.Background(), handle)
-					cancel()
-					return err
+					return failStart(err)
 				}
 				started++
 				inferCh := make(chan ports.FrameMeta, 1)
@@ -204,15 +211,11 @@ func (uc *RuntimeUsecase) startWorkers(inst *domain.WorkflowInstance) error {
 	}
 	serverStarted, err := uc.startServerWorkers(ctx, worker, inst)
 	if err != nil {
-		cancel()
-		return err
+		return failStart(err)
 	}
 	started += serverStarted
 	if started == 0 {
-		cancel()
-		uc.workerMu.Lock()
-		delete(uc.workers, inst.ID)
-		uc.workerMu.Unlock()
+		return failStart(fmt.Errorf("no enabled input workers started"))
 	}
 	return nil
 }
@@ -299,7 +302,7 @@ func (uc *RuntimeUsecase) ProcessVideoFrame(ctx context.Context, instanceID, dev
 		return domain.FrameResult{}, err
 	}
 	uc.observeEvidenceFrame(inst, meta)
-	algorithms, err := uc.store.ListAlgorithms(ctx)
+	algorithms, defaults, algorithmDefaults, modelDefaults, labelMaps, aerial, err := uc.inferConfigSnapshot(ctx, inst, deviceID)
 	if err != nil {
 		return domain.FrameResult{}, err
 	}
@@ -311,10 +314,10 @@ func (uc *RuntimeUsecase) ProcessVideoFrame(ctx context.Context, instanceID, dev
 	if err := validateInferPlans(plans); err != nil {
 		return domain.FrameResult{}, err
 	}
-	aerial := uc.aerialTileScene(ctx, inst, deviceID)
 	for i := range plans {
 		geometry := meta.Geometry
 		plans[i].AerialTiles = aerial
+		plans[i].LabelMapping = labelMaps[plans[i].ModelID]
 		plans[i].WorkflowID = inst.WorkflowID
 		plans[i].WorkflowVersion = uint64(inst.WorkflowVer)
 		plans[i].StreamID = meta.StreamID
@@ -327,11 +330,6 @@ func (uc *RuntimeUsecase) ProcessVideoFrame(ctx context.Context, instanceID, dev
 	}
 
 	merged, raw, inferErr := uc.inferAndMerge(ctx, frameRef, plans, uc.mergerForInstance(inst.ID))
-	defaults, err := uc.defaultThresholds(ctx)
-	if err != nil {
-		return domain.FrameResult{}, err
-	}
-	algorithmDefaults, modelDefaults := uc.thresholdMaps(ctx)
 	if len(engine.FindNodes(inst.GraphSnapshot, domain.NodeVLMVerify)) > 0 {
 		engine.SetVLMFrameImage(inst.ID, deviceID, meta.RGB, meta.Width, meta.Height)
 	}
@@ -373,6 +371,91 @@ func (uc *RuntimeUsecase) ProcessVideoFrame(ctx context.Context, instanceID, dev
 	}
 	uc.rememberLiveFrame(inst, deviceID, meta, res)
 	return res, errors.Join(inferErr, postErr)
+}
+
+func (uc *RuntimeUsecase) inferConfigSnapshot(ctx context.Context, inst *domain.WorkflowInstance, deviceID string) ([]domain.Algorithm, map[string]float64, map[string]map[string]float64, map[string]map[string]float64, map[string]map[string]string, bool, error) {
+	key := inst.ID + "\x00" + deviceID + "\x00" + inst.WorkflowID
+	uc.cfgCacheMu.Lock()
+	if !uc.cfgCacheAt.IsZero() && time.Since(uc.cfgCacheAt) < 2*time.Second && uc.cfgCacheKey == key {
+		algs, defs, ad, md, lm, ae := uc.cachedAlgorithms, uc.cachedDefaults, uc.cachedAlgDef, uc.cachedModelDef, uc.cachedLabelMaps, uc.cachedAerial
+		uc.cfgCacheMu.Unlock()
+		return algs, defs, ad, md, lm, ae, nil
+	}
+	uc.cfgCacheMu.Unlock()
+
+	algorithms, err := uc.store.ListAlgorithms(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, nil, false, err
+	}
+	models, err := uc.store.ListModels(ctx)
+	if err != nil {
+		return nil, nil, nil, nil, nil, false, err
+	}
+	defaults := map[string]float64{}
+	algorithmDefaults := map[string]map[string]float64{}
+	for _, algorithm := range algorithms {
+		for label, value := range algorithm.DefaultThresholds {
+			defaults[label] = value
+		}
+		if len(algorithm.DefaultThresholds) > 0 {
+			algorithmDefaults[algorithm.ID] = copyThresholds(algorithm.DefaultThresholds)
+		}
+	}
+	modelDefaults := map[string]map[string]float64{}
+	labelMaps := map[string]map[string]string{}
+	for _, model := range models {
+		if len(model.DefaultThresholds) > 0 {
+			modelDefaults[model.ID] = copyThresholds(model.DefaultThresholds)
+			for label, value := range model.DefaultThresholds {
+				if _, exists := defaults[label]; !exists {
+					defaults[label] = value
+				}
+			}
+		}
+		if len(model.LabelMapping) > 0 {
+			lm := make(map[string]string, len(model.LabelMapping))
+			for k, v := range model.LabelMapping {
+				lm[k] = v
+			}
+			labelMaps[model.ID] = lm
+		}
+	}
+	aerial := uc.aerialTileScene(ctx, inst, deviceID) && tileInferAllowedForGraph(inst.GraphSnapshot)
+
+	uc.cfgCacheMu.Lock()
+	uc.cachedAlgorithms = algorithms
+	uc.cachedDefaults = defaults
+	uc.cachedAlgDef = algorithmDefaults
+	uc.cachedModelDef = modelDefaults
+	uc.cachedLabelMaps = labelMaps
+	uc.cachedAerial = aerial
+	uc.cfgCacheKey = key
+	uc.cfgCacheAt = time.Now()
+	uc.cfgCacheMu.Unlock()
+	return algorithms, defaults, algorithmDefaults, modelDefaults, labelMaps, aerial, nil
+}
+
+func tileInferAllowedForGraph(graph domain.WorkflowGraph) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AERIAL_TILES"))) {
+	case "off", "0", "false":
+		return false
+	case "on", "1", "true":
+		return true
+	}
+	for _, n := range engine.FindNodes(graph, domain.NodeLabelDetect) {
+		if p, err := engine.NodeParamsOf[domain.LabelDetectParams](n); err == nil && p.TileInfer {
+			return true
+		}
+	}
+	return false
+}
+
+func copyThresholds(in map[string]float64) map[string]float64 {
+	out := make(map[string]float64, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func validateInferPlans(plans []ports.InferRequest) error {
@@ -525,7 +608,6 @@ func (uc *RuntimeUsecase) observeEvidenceFrame(inst *domain.WorkflowInstance, me
 		return
 	}
 	before, after := 3, 2
-	fps := 15.0
 	for _, node := range engine.FindNodes(inst.GraphSnapshot, domain.NodeDataPush) {
 		params, err := engine.NodeParamsOf[domain.DataPushParams](node)
 		if err != nil {
@@ -538,17 +620,29 @@ func (uc *RuntimeUsecase) observeEvidenceFrame(inst *domain.WorkflowInstance, me
 			after = params.VideoAfterSec
 		}
 	}
-	for _, node := range engine.FindNodes(inst.GraphSnapshot, domain.NodeVideoIn) {
-		params, err := engine.NodeParamsOf[domain.VideoInParams](node)
-		if err != nil {
-			continue
-		}
-		if params.DecodeFPS > 0 {
-			fps = params.DecodeFPS
-			break
+	uc.adapters.Evidence.ObserveFrame(meta, before, after, evidenceDecodeFPS(inst.GraphSnapshot))
+}
+
+func evidenceDecodeFPS(graph domain.WorkflowGraph) float64 {
+	for _, node := range engine.FindNodes(graph, domain.NodeVideoIn) {
+		if params, err := engine.NodeParamsOf[domain.VideoInParams](node); err == nil && params.DecodeFPS > 0 {
+			return params.DecodeFPS
 		}
 	}
-	uc.adapters.Evidence.ObserveFrame(meta, before, after, fps)
+	for _, node := range engine.FindNodes(graph, domain.NodeInputSource) {
+		if params, err := engine.NodeParamsOf[domain.InputSourceParams](node); err == nil && params.DecodeFPS > 0 {
+			return params.DecodeFPS
+		}
+	}
+	return 15.0
+}
+
+func copyEvidenceMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func (uc *RuntimeUsecase) saveAndPushAlarms(ctx context.Context, inst *domain.WorkflowInstance, alarms []domain.AlarmEvent, detections []domain.Detection, meta *ports.FrameMeta) error {
@@ -564,18 +658,13 @@ func (uc *RuntimeUsecase) saveAndPushAlarms(ctx context.Context, inst *domain.Wo
 			alarm.Evidence["timestamp_ms"] = meta.TimestampMs
 			alarm.Evidence["geometry"] = meta.Geometry
 		}
+		baseEvidence := copyEvidenceMap(alarm.Evidence)
 		pushNodes := engine.FindNodes(inst.GraphSnapshot, domain.NodeDataPush)
+		fps := evidenceDecodeFPS(inst.GraphSnapshot)
 		var pushParams domain.DataPushParams
 		if len(pushNodes) > 0 {
 			if p, err := engine.NodeParamsOf[domain.DataPushParams](pushNodes[0]); err == nil {
 				pushParams = p
-			}
-		}
-		fps := 15.0
-		for _, node := range engine.FindNodes(inst.GraphSnapshot, domain.NodeVideoIn) {
-			if vp, err := engine.NodeParamsOf[domain.VideoInParams](node); err == nil && vp.DecodeFPS > 0 {
-				fps = vp.DecodeFPS
-				break
 			}
 		}
 		if uc.adapters.Evidence != nil {
@@ -609,12 +698,28 @@ func (uc *RuntimeUsecase) saveAndPushAlarms(ctx context.Context, inst *domain.Wo
 			uc.recordAlarmPush(ctx, alarm.ID, "", PushStatusRecorded, "流程未配置数据推送节点，仅记录告警")
 		}
 		pushStatus, pushTarget, pushError := "", "", ""
-		for _, node := range pushNodes {
+		for nodeIdx, node := range pushNodes {
 			params, err := engine.NodeParamsOf[domain.DataPushParams](node)
 			if err != nil {
 				allErr = errors.Join(allErr, err)
 				pushStatus, pushError = PushStatusFailed, err.Error()
 				continue
+			}
+			pushAlarm := alarm
+			if nodeIdx > 0 {
+				// 多个推送节点时，各节点按自己的录像秒数/内容配置生成证据参数。
+				pushAlarm.Evidence = copyEvidenceMap(baseEvidence)
+				if uc.adapters.Evidence != nil {
+					fields, aerr := uc.adapters.Evidence.Attach(ctx, evidence.AttachInput{
+						Alarm: pushAlarm, Meta: meta, Detections: detections, Push: params, FPS: fps,
+					})
+					if aerr != nil {
+						allErr = errors.Join(allErr, fmt.Errorf("evidence attach: %w", aerr))
+					}
+					for k, v := range fields {
+						pushAlarm.Evidence[k] = v
+					}
+				}
 			}
 			targetID, _ := node.Params["push_target_id"].(string)
 			targetName := ""
@@ -624,28 +729,23 @@ func (uc *RuntimeUsecase) saveAndPushAlarms(ctx context.Context, inst *domain.Wo
 				}
 			}
 			if err := uc.resolvePushTarget(ctx, node, &params); err != nil {
-				if alarm.Evidence == nil {
-					alarm.Evidence = map[string]any{}
-				}
-				alarm.Evidence["push_error"] = err.Error()
-				_ = uc.store.SaveAlarm(ctx, &alarm)
-				allErr = errors.Join(allErr, fmt.Errorf("data push node %s: %w", node.ID, err))
+				pushAlarm.Evidence["push_error"] = err.Error()
 				if pushStatus != PushStatusPushed {
-					pushStatus, pushError = PushStatusSkipped, err.Error()
-					if !isPushSkippedReason(err.Error()) {
+					pushError = err.Error()
+					pushTarget = pushTargetLabel(targetName, params.Endpoint)
+					if isPushSkippedReason(pushError) {
+						// 未配置/未选择/已停用/不存在等跳过场景只记录 skipped，不使整帧推理报错。
+						pushStatus = PushStatusSkipped
+					} else {
 						pushStatus = PushStatusFailed
+						allErr = errors.Join(allErr, fmt.Errorf("data push node %s: %w", node.ID, err))
 					}
-					pushTarget = pushTargetLabel(targetName, "")
 				}
 				continue
 			}
 			label := pushTargetLabel(targetName, params.Endpoint)
-			if err := uc.adapters.Pusher.Push(ctx, alarm, params); err != nil {
-				if alarm.Evidence == nil {
-					alarm.Evidence = map[string]any{}
-				}
-				alarm.Evidence["push_error"] = err.Error()
-				_ = uc.store.SaveAlarm(ctx, &alarm)
+			if err := uc.adapters.Pusher.Push(ctx, pushAlarm, params); err != nil {
+				pushAlarm.Evidence["push_error"] = err.Error()
 				allErr = errors.Join(allErr, fmt.Errorf("data push node %s: %w", node.ID, err))
 				if pushStatus != PushStatusPushed {
 					pushStatus, pushTarget, pushError = PushStatusFailed, label, err.Error()
@@ -719,10 +819,16 @@ func (uc *RuntimeUsecase) resolvePushTarget(ctx context.Context, node domain.Wor
 	id, _ := node.Params["push_target_id"].(string)
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return fmt.Errorf("未选择推送地址")
+		// 未选推送地址库中的地址时，回退使用节点参数里的 endpoint。
+		endpoint := strings.TrimSpace(params.Endpoint)
+		if endpoint == "" {
+			return fmt.Errorf("未选择推送地址")
+		}
+		params.Endpoint = endpoint
+		return nil
 	}
 	target, err := uc.store.GetPushTarget(ctx, id)
-	if err != nil {
+	if err != nil || target == nil {
 		return fmt.Errorf("推送地址不存在或已删除: %s", id)
 	}
 	if !target.Enabled {

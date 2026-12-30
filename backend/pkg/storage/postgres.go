@@ -62,7 +62,12 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 		// 内嵌最小迁移，避免工作目录差异
 		sqlBytes = []byte(embeddedSchema)
 	}
-	_, err = s.db.ExecContext(ctx, string(sqlBytes))
+	if _, err = s.db.ExecContext(ctx, string(sqlBytes)); err != nil {
+		return err
+	}
+	// workflow_versions.published_at 允许 NULL 表示未发布的草稿快照；
+	// 兼容历史库中 NOT NULL DEFAULT now() 的列定义。
+	_, err = s.db.ExecContext(ctx, `ALTER TABLE workflow_versions ALTER COLUMN published_at DROP NOT NULL, ALTER COLUMN published_at DROP DEFAULT`)
 	return err
 }
 
@@ -91,7 +96,7 @@ CREATE TABLE IF NOT EXISTS workflows (
 );
 CREATE TABLE IF NOT EXISTS workflow_versions (
   id UUID PRIMARY KEY, workflow_id UUID NOT NULL, version INT NOT NULL, name TEXT NOT NULL,
-  description TEXT, graph JSONB NOT NULL, published_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  description TEXT, graph JSONB NOT NULL, published_at TIMESTAMPTZ,
   UNIQUE(workflow_id, version)
 );
 CREATE TABLE IF NOT EXISTS skills (
@@ -785,39 +790,54 @@ graph=EXCLUDED.graph,updated_at=EXCLUDED.updated_at,published_at=EXCLUDED.publis
 
 func (s *PostgresStore) DeleteWorkflow(ctx context.Context, id string) error {
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM workflow_bindings WHERE workflow_id=$1`, id)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM workflow_versions WHERE workflow_id=$1`, id)
 	_, err := s.db.ExecContext(ctx, `DELETE FROM workflows WHERE id=$1`, id)
 	return err
 }
 
 func (s *PostgresStore) SaveWorkflowVersion(ctx context.Context, v *domain.WorkflowVersion) error {
+	var publishedAt any
+	if !v.PublishedAt.IsZero() {
+		publishedAt = v.PublishedAt
+	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO workflow_versions(id,workflow_id,version,name,description,graph,published_at)
 VALUES($1,$2,$3,$4,$5,$6,$7)
 ON CONFLICT(workflow_id,version) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description,graph=EXCLUDED.graph,published_at=EXCLUDED.published_at`,
-		v.ID, v.WorkflowID, v.Version, v.Name, v.Description, mustJSON(v.Graph), v.PublishedAt)
+		v.ID, v.WorkflowID, v.Version, v.Name, v.Description, mustJSON(v.Graph), publishedAt)
 	return err
+}
+
+func scanWorkflowVersion(row rowScanner) (*domain.WorkflowVersion, error) {
+	var v domain.WorkflowVersion
+	var graph []byte
+	var pub sql.NullTime
+	if err := row.Scan(&v.ID, &v.WorkflowID, &v.Version, &v.Name, &v.Description, &graph, &pub); err != nil {
+		return nil, err
+	}
+	if pub.Valid {
+		v.PublishedAt = pub.Time
+	}
+	_ = scanJSON(graph, &v.Graph)
+	return &v, nil
 }
 
 func (s *PostgresStore) GetWorkflowVersion(ctx context.Context, workflowID string, version int) (*domain.WorkflowVersion, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id,workflow_id,version,name,description,graph,published_at FROM workflow_versions WHERE workflow_id=$1 AND version=$2`, workflowID, version)
-	var v domain.WorkflowVersion
-	var graph []byte
-	if err := row.Scan(&v.ID, &v.WorkflowID, &v.Version, &v.Name, &v.Description, &graph, &v.PublishedAt); err != nil {
+	v, err := scanWorkflowVersion(row)
+	if err != nil {
 		return nil, fmt.Errorf("workflow version %s@%d not found: %w", workflowID, version, err)
 	}
-	_ = scanJSON(graph, &v.Graph)
-	return &v, nil
+	return v, nil
 }
 
 func (s *PostgresStore) GetLatestPublishedVersion(ctx context.Context, workflowID string) (*domain.WorkflowVersion, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,workflow_id,version,name,description,graph,published_at FROM workflow_versions WHERE workflow_id=$1 ORDER BY version DESC LIMIT 1`, workflowID)
-	var v domain.WorkflowVersion
-	var graph []byte
-	if err := row.Scan(&v.ID, &v.WorkflowID, &v.Version, &v.Name, &v.Description, &graph, &v.PublishedAt); err != nil {
+	row := s.db.QueryRowContext(ctx, `SELECT id,workflow_id,version,name,description,graph,published_at FROM workflow_versions WHERE workflow_id=$1 AND published_at IS NOT NULL ORDER BY version DESC LIMIT 1`, workflowID)
+	v, err := scanWorkflowVersion(row)
+	if err != nil {
 		return nil, fmt.Errorf("no published version for workflow %s: %w", workflowID, err)
 	}
-	_ = scanJSON(graph, &v.Graph)
-	return &v, nil
+	return v, nil
 }
 
 func (s *PostgresStore) ListWorkflowVersions(ctx context.Context, workflowID string) ([]domain.WorkflowVersion, error) {
@@ -828,26 +848,22 @@ func (s *PostgresStore) ListWorkflowVersions(ctx context.Context, workflowID str
 	defer rows.Close()
 	out := []domain.WorkflowVersion{}
 	for rows.Next() {
-		var v domain.WorkflowVersion
-		var graph []byte
-		if err := rows.Scan(&v.ID, &v.WorkflowID, &v.Version, &v.Name, &v.Description, &graph, &v.PublishedAt); err != nil {
+		v, err := scanWorkflowVersion(rows)
+		if err != nil {
 			return nil, err
 		}
-		_ = scanJSON(graph, &v.Graph)
-		out = append(out, v)
+		out = append(out, *v)
 	}
 	return out, rows.Err()
 }
 
 func (s *PostgresStore) GetWorkflowVersionByID(ctx context.Context, workflowID, versionID string) (*domain.WorkflowVersion, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id,workflow_id,version,name,description,graph,published_at FROM workflow_versions WHERE workflow_id=$1 AND id=$2`, workflowID, versionID)
-	var v domain.WorkflowVersion
-	var graph []byte
-	if err := row.Scan(&v.ID, &v.WorkflowID, &v.Version, &v.Name, &v.Description, &graph, &v.PublishedAt); err != nil {
+	v, err := scanWorkflowVersion(row)
+	if err != nil {
 		return nil, fmt.Errorf("workflow version %s not found: %w", versionID, err)
 	}
-	_ = scanJSON(graph, &v.Graph)
-	return &v, nil
+	return v, nil
 }
 
 func (s *PostgresStore) UpdateWorkflowVersionMeta(ctx context.Context, workflowID, versionID, name, description string) (*domain.WorkflowVersion, error) {

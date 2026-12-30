@@ -274,6 +274,20 @@ func (s *LocalStore) DeleteWorkflow(_ context.Context, id string) error {
                 }
         }
         s.data.Workflows = out
+        versions := s.data.WorkflowVersions[:0]
+        for _, v := range s.data.WorkflowVersions {
+                if v.WorkflowID != id {
+                        versions = append(versions, v)
+                }
+        }
+        s.data.WorkflowVersions = versions
+        bindings := s.data.WorkflowBindings[:0]
+        for _, b := range s.data.WorkflowBindings {
+                if b.WorkflowID != id {
+                        bindings = append(bindings, b)
+                }
+        }
+        s.data.WorkflowBindings = bindings
         return s.persist()
 }
 
@@ -474,7 +488,7 @@ func (s *LocalStore) GetLatestPublishedVersion(_ context.Context, workflowID str
 	var best *domain.WorkflowVersion
 	for i := range s.data.WorkflowVersions {
 		v := s.data.WorkflowVersions[i]
-		if v.WorkflowID != workflowID {
+		if v.WorkflowID != workflowID || v.PublishedAt.IsZero() {
 			continue
 		}
 		if best == nil || v.Version > best.Version {

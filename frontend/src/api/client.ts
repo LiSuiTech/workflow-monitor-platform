@@ -6,6 +6,9 @@ export const runtimeBase = RUNTIME_BASE
 // 接口失败时后端返回 {"error":"中文原因"}。页面只显示其中的原因，解析不了再显示原文。
 export function errorMessageFromBody(body: string, fallback = ''): string {
   const text = (body || '').trim()
+  if (text.startsWith('<')) {
+    return `服务暂时不可用或正在重启，请稍后刷新重试${fallback ? `（${fallback}）` : ''}`
+  }
   if (!text) return fallback
   try {
     const parsed = JSON.parse(text)
@@ -38,8 +41,8 @@ async function request<T>(base: string, path: string, init?: RequestInit): Promi
   return res.json()
 }
 
-const admin = (path: string, init?: RequestInit) => request(ADMIN_BASE, path, init)
-const runtime = (path: string, init?: RequestInit) => request(RUNTIME_BASE, path, init)
+const admin = <T = any>(path: string, init?: RequestInit) => request<T>(ADMIN_BASE, path, init)
+const runtime = <T = any>(path: string, init?: RequestInit) => request<T>(RUNTIME_BASE, path, init)
 
 export interface PushTestResult {
   ok: boolean
@@ -51,7 +54,110 @@ export interface PushTestResult {
   error: string
 }
 
+export interface TrainingJob {
+  job_id: string
+  name: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped'
+  created_at?: string
+  started_at?: string
+  finished_at?: string
+  error?: string
+  params: { base_model: string; data_yaml: string; epochs: number; imgsz: number; batch: number; lr0?: number; patience: number; device: string; overrides?: Record<string, any> }
+  label_mapping: Record<string, string>
+  labels?: string[]
+  queue_position?: number
+  progress?: { epoch: number; total_epochs: number; percent: number; map50: number; map5095: number; box_loss: number; cls_loss: number; elapsed_sec: number } | null
+  best_metrics?: { map50: number; map5095: number } | null
+  best_pt?: string
+  onnx_path?: string
+  published_model_id?: string
+}
+
+export interface TrainingDataset {
+  id: string
+  name: string
+  data_yaml: string
+  train_count: number
+  val_count: number
+  classes: string[]
+  label_mapping?: Record<string, string>
+  origin?: string
+  origin_desc?: string
+  extra_note?: string
+  label_file_count?: number
+  source?: string
+}
+
+export interface TrainingSampleLabel {
+  cls: number
+  cx: number
+  cy: number
+  w: number
+  h: number
+}
+
+export interface TrainingSampleItem {
+  filename: string
+  width: number
+  height: number
+  image_base64: string
+  labels: TrainingSampleLabel[]
+}
+
+export interface TrainingDatasetSamplesResponse {
+  dataset_id: string
+  name: string
+  origin?: string
+  origin_desc?: string
+  extra_note?: string
+  classes: string[]
+  class_counts: Record<string, number>
+  sample_count_total: number
+  label_mapping?: Record<string, string>
+  samples: TrainingSampleItem[]
+}
+
+export interface TrainingOverview {
+  worker_ok: boolean
+  worker_error?: string
+  mps?: boolean
+  host_mps_available?: boolean
+  device?: string
+  datasets: TrainingDataset[]
+  base_models: Array<{ id: string; name: string; path: string }>
+  jobs: TrainingJob[]
+}
+
 export const api = {
+  trainingOverview: () => admin('/api/v1/training/overview'),
+  createTrainingJob: (body: any) => admin('/api/v1/training/jobs', { method: 'POST', body: JSON.stringify(body) }),
+  autoPipelines: () => admin('/api/v1/training/pipelines'),
+  createAutoPipeline: (body: any) => admin('/api/v1/training/pipelines', { method: 'POST', body: JSON.stringify(body) }),
+  updateAutoPipeline: (id: string, body: any) => admin('/api/v1/training/pipelines/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(body) }),
+  deleteAutoPipeline: (id: string) => admin('/api/v1/training/pipelines/' + encodeURIComponent(id), { method: 'DELETE' }),
+  runAutoPipeline: (id: string) => admin('/api/v1/training/pipelines/' + encodeURIComponent(id) + '/run', { method: 'POST', body: '{}' }),
+  stopAutoPipelineRun: (id: string) => admin('/api/v1/training/pipeline-runs/' + encodeURIComponent(id) + '/stop', { method: 'POST', body: '{}' }),
+  listTrainingJobs: () => admin('/api/v1/training/jobs'),
+  trainingJob: (id: string) => admin('/api/v1/training/jobs/' + encodeURIComponent(id)),
+  stopTrainingJob: (id: string) => admin('/api/v1/training/jobs/' + encodeURIComponent(id) + '/stop', { method: 'POST', body: '{}' }),
+  publishTrainingJob: (id: string, body: any) => admin('/api/v1/training/jobs/' + encodeURIComponent(id) + '/publish', { method: 'POST', body: JSON.stringify(body) }),
+  importTrainingDatasetZip: async (name: string, file: File) => {
+    const qs = name ? '?name=' + encodeURIComponent(name) : ''
+    const res = await fetch(`${ADMIN_BASE}/api/v1/training/datasets/import${qs}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: file,
+    })
+    if (!res.ok) {
+      const text = await res.text()
+      throw new Error(errorMessageFromBody(text, res.statusText))
+    }
+    return res.json() as Promise<TrainingDataset>
+  },
+  registerTrainingDataset: (path: string) => admin<TrainingDataset>('/api/v1/training/datasets/register', { method: 'POST', body: JSON.stringify({ path }) }),
+  createDatasetFromAlarms: (body: any) => admin<{ dataset: TrainingDataset; label_mapping: Record<string, string>; sample_count: number }>('/api/v1/training/datasets/from-alarms', { method: 'POST', body: JSON.stringify(body) }),
+  trainingDatasetSamples: (id: string) => admin<TrainingDatasetSamplesResponse>('/api/v1/training/datasets/samples?id=' + encodeURIComponent(id) + '&limit=12'),
+
   listModels: () => admin<any[]>('/api/v1/models'),
   createModel: (body: any) => admin('/api/v1/models', { method: 'POST', body: JSON.stringify(body) }),
   updateModel: (id: string, body: any) => admin(`/api/v1/models/${id}`, { method: 'PUT', body: JSON.stringify(body) }),

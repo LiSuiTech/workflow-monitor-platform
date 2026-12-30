@@ -53,6 +53,7 @@ type LabelDetectParams struct {
 	ModelID     string                    `json:"model_id,omitempty"` // 可覆盖算法绑定模型
 	Labels      []string                  `json:"labels,omitempty"`   // 空则使用运行时 active labels
 	PerLabel    map[string]LabelThreshold `json:"per_label,omitempty"` // 各标签阈值与连续帧
+	TileInfer   bool                      `json:"tile_infer,omitempty"` // 高分辨率画面网格切片增强（提升极小目标召回但降低帧率，默认关闭）
 }
 
 // InputSourceParams 通用输入源。不保存具体 device_id；设备经 workflow_bindings 绑定。

@@ -41,6 +41,7 @@ type InferRequest struct {
 	StreamID        string                   `json:"stream_id"`
 	FrameID         string                   `json:"frame_id"`
 	Labels          []string                 `json:"labels"` // 需要的平台标签；推理侧按模型标签映射过滤
+	LabelMapping    map[string]string        `json:"label_mapping,omitempty"` // 模型英文类别 -> 平台标签，用于请求标签反解与返回标签映射
 	TimestampMs     int64                    `json:"timestamp_ms"`
 	Width           int                      `json:"width"`
 	Height          int                      `json:"height"`

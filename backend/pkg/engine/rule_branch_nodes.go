@@ -15,6 +15,7 @@ import (
 
 	"github.com/rulego/rulego"
 	"github.com/rulego/rulego/api/types"
+	rulegoengine "github.com/rulego/rulego/engine"
 )
 
 func init() {
@@ -583,10 +584,61 @@ func (n *MultiRuleNode) OnMsg(ctx types.RuleContext, msg types.RuleMsg) {
 	appendPath(&p, "wm/multi_rule")
 	encodePayload(&msg, p)
 	msg.Metadata.PutValue("wm_last_node", "wm/multi_rule")
-	for _, rel := range routes {
-		ctx.TellNext(msg, rel)
-	}
+	tellNextRoutes(ctx, msg, routes)
 }
+
+// tellNextRoutes 按多个关系并发分发消息。
+// rulego v0.30 声明 go 1.18，其 TellNext 变参循环闭包共享 range 变量 relationType（多次关系并发触发数据竞争），
+// 而多次调用 TellNext 又会在 ctx.err/ctx.out 上产生竞争。这里按目标节点走独立的 TellNode 上下文，
+// 所有分支子树完成后通过清除 onEnd 的 DoOnEnd 仅通知父链完成（各叶子分支的 OnEnd 已正常触发）。
+func tellNextRoutes(ctx types.RuleContext, msg types.RuleMsg, routes []string) {
+	if len(routes) <= 1 {
+		ctx.TellNext(msg, routes...)
+		return
+	}
+	rc, ok := ctx.RuleChain().(*rulegoengine.RuleChainCtx)
+	if !ok {
+		ctx.TellNext(msg, routes[0])
+		return
+	}
+	type branchTarget struct {
+		rel   string
+		node  string
+		found bool
+	}
+	targets := make([]branchTarget, 0, len(routes))
+	selfID := ctx.Self().GetNodeId()
+	for _, rel := range routes {
+		nodes, found := rc.GetNextNodes(selfID, rel)
+		if !found || len(nodes) == 0 {
+			targets = append(targets, branchTarget{rel: rel})
+			continue
+		}
+		for _, n := range nodes {
+			targets = append(targets, branchTarget{rel: rel, node: n.GetNodeId().Id, found: true})
+		}
+	}
+	endFn := ctx.GetEndFunc()
+	var wg sync.WaitGroup
+	wg.Add(len(targets))
+	for _, t := range targets {
+		t := t
+		if !t.found {
+			if endFn != nil {
+				endFn(ctx, msg, nil, t.rel)
+			}
+			wg.Done()
+			continue
+		}
+		ctx.TellNode(ctx.GetContext(), t.node, msg, false, endFn, func() { wg.Done() })
+	}
+	go func() {
+		wg.Wait()
+		ctx.SetEndFunc(nil)
+		ctx.DoOnEnd(msg, nil, "")
+	}()
+}
+
 func (n *MultiRuleNode) Destroy() {}
 
 // ===================== vLLM 模型研判 / 提示词调用 =====================

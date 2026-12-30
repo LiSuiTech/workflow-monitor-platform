@@ -1,0 +1,30 @@
+FROM python:3.12-slim
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    OMP_NUM_THREADS=8 \
+    MKL_NUM_THREADS=8
+RUN sed -i "s|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g" /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+  && rm -rf /var/lib/apt/lists/* \
+  && pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      "torch>=2.4" "torchvision>=0.19" \
+      "ultralytics>=8.3" \
+      "onnx>=1.16,<2" \
+      "onnxruntime>=1.17,<2" \
+      "Pillow>=10,<13"
+
+COPY ml/training-service /training-service
+WORKDIR /training-service
+
+ENV TRAINING_HTTP_ADDR=0.0.0.0:50052 \
+    TRAINING_DATASETS_DIR=/Volumes/扩展盘/docker/datasets \
+    TRAINING_JOBS_DIR=/Volumes/扩展盘/docker/ml/training-jobs \
+    TRAINING_WEIGHTS_DIR=/Volumes/扩展盘/docker/ml/yolo-inference/models \
+    INFERENCE_MODEL_MANIFEST=/Volumes/扩展盘/docker/ml/yolo-inference/models.json \
+    TRAINING_PYTHON=/usr/local/bin/python
+
+EXPOSE 50052
+HEALTHCHECK --interval=20s --timeout=5s --retries=5 --start-period=30s \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:50052/health', timeout=3).read()" || exit 1
+CMD ["python", "-u", "/training-service/training_worker.py"]

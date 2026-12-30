@@ -49,3 +49,27 @@ def test_model_is_loaded_once_and_reused(tmp_path):
     assert first[0][0]["label"] == second[0][0]["label"] == "person"
     assert registry.list_models()[0]["loaded"] is True
     assert registry.list_models()[0]["execution_provider"] == "CPUExecutionProvider"
+
+
+def test_reload_specs_evicts_changed_model_session(tmp_path):
+    p1 = tmp_path / "m1.onnx"
+    p2 = tmp_path / "m2.onnx"
+    p1.write_bytes(b"a")
+    p2.write_bytes(b"b")
+    created = []
+
+    def factory(path, **kwargs):
+        created.append(str(path))
+        return FakeSession()
+
+    s1 = ModelSpec("m", p1, "1", ("car",), input_width=640, input_height=640)
+    registry = ModelRegistry((s1,), session_factory=factory)
+    registry.warm("m")
+    registry.reload_specs((s1,))
+    registry.warm("m")
+    assert len(created) == 1
+
+    s2 = ModelSpec("m", p2, "2", ("car",), input_width=960, input_height=960)
+    registry.reload_specs((s2,))
+    registry.warm("m")
+    assert len(created) == 2 and created[-1] == str(p2)

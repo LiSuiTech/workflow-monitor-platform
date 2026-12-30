@@ -87,6 +87,10 @@ class AliasRegistry(ModelRegistry):
         # 不能静默换用默认模型，否则模型库绑定失效且误报难以排查。
         return super().resolve(model_id)
 
+    def reload_specs(self, specs) -> None:
+        super().reload_specs(tuple(specs))
+        self.default_id = specs[0].model_id if specs else ""
+
 
 def translate_requested(labels: tuple[str, ...]) -> tuple[str, ...]:
     if not labels:
@@ -100,11 +104,41 @@ def translate_requested(labels: tuple[str, ...]) -> tuple[str, ...]:
 
 
 class InferenceService(inference_pb2_grpc.InferenceServiceServicer):
-    def __init__(self, registry: AliasRegistry) -> None:
+    def __init__(self, registry: AliasRegistry, manifest: Path | None = None) -> None:
         self.registry = registry
         self.count = 0
+        self.manifest = manifest
+        self.manifest_mtime = manifest.stat().st_mtime if manifest and manifest.exists() else None
+        self.last_reload_check = 0.0
+        self.reload_lock = threading.Lock()
+
+    def maybe_reload_manifest(self) -> None:
+        if self.manifest is None:
+            return
+        now = time.monotonic()
+        if now - self.last_reload_check < 2.0:
+            return
+        with self.reload_lock:
+            self.last_reload_check = now
+            try:
+                mtime = self.manifest.stat().st_mtime
+            except OSError:
+                return
+            if self.manifest_mtime is not None and mtime == self.manifest_mtime:
+                return
+            try:
+                specs = load_manifest(self.manifest)
+            except Exception as exc:
+                LOGGER.warning("manifest reload failed %s: %s", self.manifest, exc)
+                self.manifest_mtime = mtime
+                return
+            if specs:
+                self.registry.reload_specs(specs)
+                self.manifest_mtime = mtime
+                LOGGER.info("reloaded model manifest %s (%d models)", self.manifest, len(specs))
 
     def Infer(self, request, context):
+        self.maybe_reload_manifest()
         started = time.perf_counter()
         try:
             resolved = self.registry.resolve(request.model_id)
@@ -146,20 +180,21 @@ class InferenceService(inference_pb2_grpc.InferenceServiceServicer):
             )
         self.count += 1
         wall_ms = (time.perf_counter() - started) * 1000
-        summary = ",".join(f"{d.label}:{d.confidence:.2f}" for d in rendered[:8]) or "-"
-        LOGGER.info(
-            "infer #%d frame=%s model=%s size=%sx%s detections=%d [%s] model_ms=%s wall_ms=%.1f provider=%s",
-            self.count,
-            request.frame_id,
-            request.model_id,
-            request.width,
-            request.height,
-            len(rendered),
-            summary,
-            elapsed_ms,
-            wall_ms,
-            provider,
-        )
+        if self.count % 200 == 0:
+            summary = ",".join(f"{d.label}:{d.confidence:.2f}" for d in rendered[:8]) or "-"
+            LOGGER.info(
+                "infer #%d frame=%s model=%s size=%sx%s detections=%d [%s] model_ms=%s wall_ms=%.1f provider=%s",
+                self.count,
+                request.frame_id,
+                request.model_id,
+                request.width,
+                request.height,
+                len(rendered),
+                summary,
+                elapsed_ms,
+                wall_ms,
+                provider,
+            )
         return inference_pb2.InferResponse(
             request_id=request.request_id,
             model_id=request.model_id,
@@ -205,7 +240,7 @@ def main() -> None:
             ("grpc.max_send_message_length", 64 * 1024 * 1024),
         ],
     )
-    inference_pb2_grpc.add_InferenceServiceServicer_to_server(InferenceService(registry), server)
+    inference_pb2_grpc.add_InferenceServiceServicer_to_server(InferenceService(registry, manifest), server)
     health_service = health.HealthServicer()
     health_pb2_grpc.add_HealthServicer_to_server(health_service, server)
     health_service.set("", health_pb2.HealthCheckResponse.SERVING)
