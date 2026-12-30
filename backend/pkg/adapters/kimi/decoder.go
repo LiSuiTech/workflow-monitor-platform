@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"workflow-monitor-platform/pkg/media"
@@ -28,6 +31,8 @@ type sharedStream struct {
 	key         string
 	id          string
 	cancel      context.CancelFunc
+	ctx         context.Context
+	config      media.DecoderConfig
 	decoder     frameDecoder
 	subscribers map[string]chan ports.FrameMeta
 }
@@ -46,6 +51,10 @@ type FFmpegVideoDecoder struct {
 	buffer           int
 	sequence         uint64
 	SubscriberErrors chan error
+
+	stallTimeout   time.Duration // 持续无新帧多久后重连
+	startupTimeout time.Duration // 连接后等待首帧的上限
+	retryDelay     time.Duration
 }
 
 func NewFFmpegVideoDecoder() *FFmpegVideoDecoder {
@@ -57,6 +66,7 @@ func NewFFmpegVideoDecoder() *FFmpegVideoDecoder {
 			return media.StartDecoder(ctx, cfg)
 		},
 		probe: probeVideoDimensions, buffer: 1,
+		stallTimeout: decoderStallTimeout(), startupTimeout: 20 * time.Second, retryDelay: time.Second,
 	}
 }
 
@@ -80,16 +90,17 @@ func (m *FFmpegVideoDecoder) EnsureStream(_ context.Context, deviceID, streamURL
 	digest := sha256.Sum256([]byte(key))
 	streamID := fmt.Sprintf("stream-%x", digest[:8])
 	ctx, cancel := context.WithCancel(m.ctx)
-	decoder, err := m.factory(ctx, media.DecoderConfig{
+	config := media.DecoderConfig{
 		Source: streamURL, WorkflowID: "shared", WorkflowVersion: 1,
 		StreamID: streamID, FPS: decodeFPS, Width: width, Height: height,
 		SourceWidth: width, SourceHeight: height, DisplayMode: media.DisplayLetterbox,
-	})
+	}
+	decoder, err := m.factory(ctx, config)
 	if err != nil {
 		cancel()
 		return "", err
 	}
-	stream := &sharedStream{key: key, id: streamID, cancel: cancel, decoder: decoder, subscribers: map[string]chan ports.FrameMeta{}}
+	stream := &sharedStream{key: key, id: streamID, ctx: ctx, config: config, cancel: cancel, decoder: decoder, subscribers: map[string]chan ports.FrameMeta{}}
 	m.streams[key] = stream
 	handle, err := m.addSubscriberLocked(stream)
 	if err != nil {
@@ -167,8 +178,10 @@ func (m *FFmpegVideoDecoder) handlesForStreamLocked(target *sharedStream) []stri
 }
 
 func (m *FFmpegVideoDecoder) readLoop(key string, stream *sharedStream) {
+	closeDecoder := onceCloser(stream.decoder)
 	defer func() {
-		_ = stream.decoder.Close()
+		closeDecoder()
+		stream.cancel()
 		m.mu.Lock()
 		if current, exists := m.streams[key]; exists && current == stream {
 			delete(m.streams, key)
@@ -180,8 +193,69 @@ func (m *FFmpegVideoDecoder) readLoop(key string, stream *sharedStream) {
 		stream.subscribers = map[string]chan ports.FrameMeta{}
 		m.mu.Unlock()
 	}()
+	reconnect := m.stallTimeout > 0 && isLiveSource(stream.config.Source)
+	stall := m.stallTimeout
+	if stream.config.FPS > 0 {
+		if minStall := time.Duration(5 / stream.config.FPS * float64(time.Second)); minStall > stall {
+			stall = minStall
+		}
+	}
+	var stalled *atomic.Bool
+	var watchdog *time.Timer
+	arm := func() {
+		if !reconnect {
+			return
+		}
+		flag, stop := new(atomic.Bool), closeDecoder
+		stalled = flag
+		watchdog = time.AfterFunc(max(stall, m.startupTimeout), func() {
+			flag.Store(true)
+			stop()
+		})
+	}
+	arm()
+	defer func() {
+		if watchdog != nil {
+			watchdog.Stop()
+		}
+	}()
+	var generation, offset, lastID uint64
+	failures := 0
 	for {
 		frame, err := stream.decoder.ReadFrame()
+		if err != nil && reconnect && stream.ctx.Err() == nil {
+			watchdog.Stop()
+			reason := "decoder exited: " + err.Error()
+			if stalled.Load() {
+				reason = "no frames received"
+			}
+			closeDecoder()
+			log.Printf("decoder %s reconnecting (%s)", stream.id, truncateReason(reason))
+			for {
+				delay := m.retryDelay << min(failures, 4)
+				if delay > 15*time.Second {
+					delay = 15 * time.Second
+				}
+				failures++
+				select {
+				case <-stream.ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+				next, startErr := m.factory(stream.ctx, stream.config)
+				if startErr != nil {
+					log.Printf("decoder %s restart failed: %v", stream.id, startErr)
+					continue
+				}
+				stream.decoder = next
+				closeDecoder = onceCloser(next)
+				break
+			}
+			generation++
+			offset = lastID
+			arm()
+			continue
+		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && m.ctx.Err() == nil && m.SubscriberErrors != nil {
 				select {
@@ -191,10 +265,17 @@ func (m *FFmpegVideoDecoder) readLoop(key string, stream *sharedStream) {
 			}
 			return
 		}
+		if watchdog != nil {
+			watchdog.Reset(stall)
+		}
+		failures = 0
+		frame.Ref.FrameID += offset
+		lastID = frame.Ref.FrameID
 		meta, err := ports.FrameMetaFromFrame(frame.Ref, frame.RGB)
 		if err != nil {
 			continue
 		}
+		meta.Generation = generation
 		m.mu.Lock()
 		for _, ch := range stream.subscribers {
 			select {
@@ -231,6 +312,36 @@ func (m *FFmpegVideoDecoder) Close() error {
 	}
 	m.cancel()
 	return nil
+}
+
+func onceCloser(d frameDecoder) func() {
+	return sync.OnceFunc(func() { _ = d.Close() })
+}
+
+// decoderStallTimeout 默认 15 秒；DECODER_STALL_TIMEOUT_SEC=0 关闭自动重连。
+func decoderStallTimeout() time.Duration {
+	if v, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv("DECODER_STALL_TIMEOUT_SEC")), 64); err == nil && v >= 0 {
+		return time.Duration(v * float64(time.Second))
+	}
+	return 15 * time.Second
+}
+
+// isLiveSource 只对网络直播流重连，本地文件读到结尾仍正常结束。
+func isLiveSource(source string) bool {
+	s := strings.ToLower(source)
+	for _, p := range []string{"rtsp://", "rtsps://", "rtmp://", "rtmps://", "srt://", "udp://", "http://", "https://"} {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateReason(s string) string {
+	if len(s) > 300 {
+		return s[len(s)-300:]
+	}
+	return s
 }
 
 func probeVideoDimensions(ctx context.Context, source string) (int, int, error) {

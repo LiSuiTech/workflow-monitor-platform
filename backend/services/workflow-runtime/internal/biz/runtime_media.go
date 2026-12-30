@@ -226,6 +226,7 @@ func (uc *RuntimeUsecase) stopWorkers(instanceID string) {
 	if worker != nil {
 		worker.cancel()
 		worker.wg.Wait()
+		uc.resetLiveSync(instanceID)
 	}
 	engine.ClearVLMInstanceState(instanceID)
 	// The instance is no longer receiving frames: finish alarm clips that are

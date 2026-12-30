@@ -28,6 +28,8 @@ type FrameMeta struct {
 	Height      int                     `json:"height"`
 	RGB         []byte                  `json:"-"`
 	Geometry    contracts.FrameGeometry `json:"geometry"`
+	// Generation 在解码器每次自动重连后递增，预览据此清空轨迹。
+	Generation uint64 `json:"-"`
 }
 
 // InferRequest 推理请求。按模型聚合，同一模型只推理一次。

@@ -31,6 +31,7 @@ type liveSnapshot struct {
 	ProcessedFrames uint64              `json:"processed_frames"`
 	FPS             float64             `json:"fps"`
 	PreviewFPS      float64             `json:"preview_fps,omitempty"`
+	PreviewDelayMs  int                 `json:"preview_delay_ms,omitempty"`
 	InferFPS        float64             `json:"infer_fps,omitempty"`
 	ROIOpen         bool                `json:"roi_open"`
 	DetectionCount  int                 `json:"detection_count"`
@@ -51,6 +52,7 @@ type liveFrame struct {
 	width             int
 	height            int
 	rgb               []byte
+	sync              *liveSync
 	overlayBoxes      []liveOverlayBox
 	detRGB            []byte
 	detFrameID        string
@@ -123,8 +125,19 @@ func (uc *RuntimeUsecase) rememberPreviewFrame(inst *domain.WorkflowInstance, de
 	rgb := append([]byte(nil), meta.RGB...)
 
 	uc.live.mu.Lock()
-	defer uc.live.mu.Unlock()
 	item := uc.ensureLiveItemLocked(inst.ID, now)
+	if item.sync == nil {
+		item.sync = newLiveSync()
+	}
+	ls := item.sync
+	uc.live.mu.Unlock()
+	frameID := meta.FrameID
+	if shown := syncPreview(ls, deviceID, meta, rgb, now); shown != nil {
+		frameID, rgb = shown.id, shown.rgb
+	}
+
+	uc.live.mu.Lock()
+	defer uc.live.mu.Unlock()
 	if !item.previewDriven && inst.ROIState != nil && !item.roiOpen && item.roiBox == nil && len(item.roiPoly) == 0 {
 		item.roiOpen = inst.ROIState.Open
 		item.roiBox = roiBoxOf(inst, meta)
@@ -132,7 +145,7 @@ func (uc *RuntimeUsecase) rememberPreviewFrame(inst *domain.WorkflowInstance, de
 	}
 	item.previewDriven = true
 	item.deviceID = deviceID
-	item.frameID = meta.FrameID
+	item.frameID = frameID
 	item.width = meta.Width
 	item.height = meta.Height
 	item.rgb = rgb
@@ -184,6 +197,16 @@ func (uc *RuntimeUsecase) rememberLiveFrame(inst *domain.WorkflowInstance, devic
 	now := time.Now()
 	roiBox := roiBoxOf(inst, meta)
 	dets := append([]domain.Detection(nil), res.Detections...)
+
+	uc.live.mu.Lock()
+	var ls *liveSync
+	if cur := uc.live.frames[inst.ID]; cur != nil {
+		ls = cur.sync
+	}
+	uc.live.mu.Unlock()
+	if ls != nil {
+		syncObserve(ls, inst, deviceID, meta, dets, now)
+	}
 
 	uc.live.mu.Lock()
 	defer uc.live.mu.Unlock()
@@ -300,6 +323,7 @@ func (uc *RuntimeUsecase) encodeLiveItemProfile(item *liveFrame, annotated bool,
 		}
 	}
 	rgb := item.rgb
+	ls := item.sync
 	width, height := item.width, item.height
 	roiOpen := item.roiOpen
 	roiPoly := append([]domain.Point(nil), item.roiPoly...)
@@ -310,10 +334,20 @@ func (uc *RuntimeUsecase) encodeLiveItemProfile(item *liveFrame, annotated bool,
 	}
 	uc.live.mu.Unlock()
 
+	// 画面和框取自同一帧，避免两者之间插入新帧造成错位。
+	_, syncRGB, syncDets, _, synced := syncView(ls, time.Now())
+	if synced && len(syncRGB) == width*height*3 {
+		rgb = syncRGB
+	} else {
+		synced = false
+	}
 	var overlay *media.LiveOverlay
 	if annotated {
+		if !synced {
+			syncDets = uc.legacyOverlayDetections(item, time.Now())
+		}
 		overlay = &media.LiveOverlay{
-			Detections: uc.overlayDetectionsNow(item, time.Now()),
+			Detections: syncDets,
 			ROIOpen:    roiOpen,
 			ROIBox:     roiBox,
 			ROIPolygon: roiPoly,
@@ -421,7 +455,9 @@ func (uc *RuntimeUsecase) LiveStatus(ctx context.Context, instanceID string) (*l
 		roiOpen := false
 		var roiBox *domain.BBox
 		var roiPoly []domain.Point
+		var ls *liveSync
 		if item != nil {
+			ls = item.sync
 			out.DeviceID = item.deviceID
 			out.FrameID = item.frameID
 			out.Width = item.width
@@ -445,7 +481,14 @@ func (uc *RuntimeUsecase) LiveStatus(ctx context.Context, instanceID string) (*l
 		}
 		uc.live.mu.Unlock()
 		if item != nil {
-			for _, det := range uc.overlayDetectionsNow(item, time.Now()) {
+			id, _, dets, delay, synced := syncView(ls, time.Now())
+			if synced {
+				out.FrameID = id
+				out.PreviewDelayMs = int(delay*1000 + 0.5)
+			} else {
+				dets = uc.legacyOverlayDetections(item, time.Now())
+			}
+			for _, det := range dets {
 				hit := false
 				if roiOpen {
 					hit = roi.Intersects(det.BBox, roiBox, roiPoly)
@@ -604,6 +647,16 @@ func (uc *RuntimeUsecase) overlayDetectionsNow(item *liveFrame, now time.Time) [
 	if uc == nil || uc.live == nil || item == nil {
 		return nil
 	}
+	uc.live.mu.Lock()
+	ls := item.sync
+	uc.live.mu.Unlock()
+	if _, _, dets, _, ok := syncView(ls, now); ok {
+		return dets
+	}
+	return uc.legacyOverlayDetections(item, now)
+}
+
+func (uc *RuntimeUsecase) legacyOverlayDetections(item *liveFrame, now time.Time) []domain.Detection {
 	uc.live.mu.Lock()
 	boxes := liveOverlayDetections(item, now)
 	detRGB, curRGB := item.detRGB, item.rgb
